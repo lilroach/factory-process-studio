@@ -30,6 +30,8 @@ export function createEditorStore({
   if (typeof saveProject !== "function") throw new TypeError("saveProject must be a function");
 
   let state = createInitialState();
+  let projectEpoch = 0;
+  let latestSaveAttempt = 0;
   const listeners = new Set();
 
   function getState() {
@@ -63,6 +65,7 @@ export function createEditorStore({
 
   function openProject(project) {
     cancelAutosave();
+    projectEpoch += 1;
     const nextProject = clone(project);
     state = {
       ...createInitialState(),
@@ -75,6 +78,7 @@ export function createEditorStore({
 
   function closeProject() {
     cancelAutosave();
+    projectEpoch += 1;
     state = {
       ...createInitialState(),
       projects: clone(state.projects)
@@ -182,12 +186,14 @@ export function createEditorStore({
     cancelAutosave();
     const revision = state.revision;
     const projectId = getProjectId(state.project);
+    const epoch = projectEpoch;
+    const attempt = ++latestSaveAttempt;
     const project = clone(state.project);
     try {
       await saveProject(project);
-      markSaved(projectId, revision);
+      markSaveAttemptSaved(projectId, revision, epoch, attempt);
     } catch (error) {
-      if (matchesCurrentProjectRevision(projectId, revision)) {
+      if (matchesSaveAttempt(projectId, revision, epoch, attempt)) {
         state = { ...state, dirty: true, saveStatus: "error" };
         notify();
       }
@@ -197,6 +203,7 @@ export function createEditorStore({
 
   function markSaved(projectId, revision) {
     if (!matchesCurrentProjectRevision(projectId, revision)) return false;
+    latestSaveAttempt += 1;
     cancelAutosave();
     state = { ...state, dirty: false, saveStatus: "saved" };
     notify();
@@ -209,6 +216,22 @@ export function createEditorStore({
       getProjectId(state.project) === projectId &&
       state.revision === revision
     );
+  }
+
+  function matchesSaveAttempt(projectId, revision, epoch, attempt) {
+    return (
+      matchesCurrentProjectRevision(projectId, revision) &&
+      projectEpoch === epoch &&
+      latestSaveAttempt === attempt
+    );
+  }
+
+  function markSaveAttemptSaved(projectId, revision, epoch, attempt) {
+    if (!matchesSaveAttempt(projectId, revision, epoch, attempt)) return false;
+    cancelAutosave();
+    state = { ...state, dirty: false, saveStatus: "saved" };
+    notify();
+    return true;
   }
 
   return {

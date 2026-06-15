@@ -324,6 +324,120 @@ test("timer-triggered stale rejection is caught without changing newer state", a
   assert.equal(notifications, 0);
 });
 
+test("an old save success cannot affect a reopened session with the same id and revision", async () => {
+  const oldSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => oldSave.promise
+  });
+  store.openProject(projectFixture("First session"));
+  store.transact("first session edit", (draft) => {
+    draft.project.name = "Saving first session";
+  });
+  const saving = store.flushSave();
+  store.closeProject();
+  store.openProject(projectFixture("Second session"));
+  store.transact("second session edit", (draft) => {
+    draft.project.name = "Current second session";
+  });
+  assert.equal(store.getState().revision, 1);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  oldSave.resolve();
+  await saving;
+
+  assert.equal(store.getState().project.project.name, "Current second session");
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "saving");
+  assert.equal(notifications, 0);
+});
+
+test("an old save rejection cannot affect a reopened session with the same id and revision", async () => {
+  const oldSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => oldSave.promise
+  });
+  store.openProject(projectFixture("First session"));
+  store.transact("first session edit", (draft) => {
+    draft.project.name = "Saving first session";
+  });
+  const saving = store.flushSave();
+  store.closeProject();
+  store.openProject(projectFixture("Second session"));
+  store.transact("second session edit", (draft) => {
+    draft.project.name = "Current second session";
+  });
+  assert.equal(store.getState().revision, 1);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  oldSave.reject(new Error("old session failure"));
+
+  await assert.rejects(saving, /old session failure/);
+  assert.equal(store.getState().project.project.name, "Current second session");
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "saving");
+  assert.equal(notifications, 0);
+});
+
+test("newer concurrent save success is not overwritten by an older rejection", async () => {
+  const firstSave = deferred();
+  const secondSave = deferred();
+  const saves = [firstSave, secondSave];
+  const store = createEditorStore({
+    saveProject: () => saves.shift().promise
+  });
+  store.openProject(projectFixture());
+  store.transact("rename", (draft) => {
+    draft.project.name = "Changed";
+  });
+  const older = store.flushSave();
+  const newer = store.flushSave();
+
+  secondSave.resolve();
+  await newer;
+  assert.equal(store.getState().dirty, false);
+  assert.equal(store.getState().saveStatus, "saved");
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.reject(new Error("older failure"));
+
+  await assert.rejects(older, /older failure/);
+  assert.equal(store.getState().dirty, false);
+  assert.equal(store.getState().saveStatus, "saved");
+  assert.equal(notifications, 0);
+});
+
+test("older concurrent save success waits for the newer attempt outcome", async () => {
+  const firstSave = deferred();
+  const secondSave = deferred();
+  const saves = [firstSave, secondSave];
+  const store = createEditorStore({
+    saveProject: () => saves.shift().promise
+  });
+  store.openProject(projectFixture());
+  store.transact("rename", (draft) => {
+    draft.project.name = "Changed";
+  });
+  const older = store.flushSave();
+  const newer = store.flushSave();
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.resolve();
+  await older;
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "saving");
+  assert.equal(notifications, 0);
+
+  secondSave.reject(new Error("newer failure"));
+  await assert.rejects(newer, /newer failure/);
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "error");
+  assert.equal(notifications, 1);
+});
+
 test("save failure marks error, stays dirty, notifies, and rethrows", async () => {
   const store = createEditorStore({
     saveProject: async () => {
