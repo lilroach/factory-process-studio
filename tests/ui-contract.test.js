@@ -1,6 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import {
+  clamp,
+  displayValue,
+  escapeAttribute,
+  escapeHtml,
+  sanitizeFilename
+} from "../ui/format.js";
+import { field, numberField } from "../ui/forms.js";
+
+test("shared UI formatters escape imported values and normalize display output", () => {
+  assert.equal(escapeHtml(`<script x="'">&</script>`), "&lt;script x=&quot;&#039;&quot;&gt;&amp;&lt;/script&gt;");
+  assert.equal(escapeAttribute("`\"<&"), "&#096;&quot;&lt;&amp;");
+  assert.equal(displayValue(null), "—");
+  assert.equal(displayValue(["A", "B"]), "A、B");
+  assert.doesNotMatch(sanitizeFilename('  A/B:*?"<>|  '), /[<>:"/\\|?*]/);
+  assert.equal(clamp(12, 0, 10), 10);
+});
+
+test("shared form helpers escape labels, names, values, and options", () => {
+  const text = field("<Name>", `x"`, `<value>`, "text", `wide"`);
+  const number = numberField("Count", "count", 12.5);
+
+  assert.match(text, /&lt;Name&gt;/);
+  assert.match(text, /name="x&quot;"/);
+  assert.match(text, /value="&lt;value&gt;"/);
+  assert.match(number, /type="number"/);
+  assert.match(number, /value="12.5"/);
+});
 
 test("transparent node layer lets pointer events reach flow edges", async () => {
   const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
@@ -17,16 +45,27 @@ test("selected edge endpoint handles can receive drag interactions", async () =>
 });
 
 test("edge reconnection validates before changing undo and redo history", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const app = await readFile(
+    new URL("../features/canvas/interactions.js", import.meta.url),
+    "utf8"
+  );
 
   assert.match(
     app,
-    /const nextProject = reconnectEdge\([^;]+;[\s\S]*?recordHistory\(\);[\s\S]*?state\.project = nextProject;/
+    /store\.transact\("重新連線",\s*\(draft\)\s*=>\s*\{[\s\S]*?return model\.reconnectEdge\(draft,[^;]+;/
   );
 });
 
 test("editor consumes schema v2 custom definitions and values without legacy fields", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const templates = await readFile(
+    new URL("../features/inspector/templates.js", import.meta.url),
+    "utf8"
+  );
+  const inspector = await readFile(
+    new URL("../features/inspector/index.js", import.meta.url),
+    "utf8"
+  );
+  const app = `${templates}\n${inspector}`;
 
   assert.doesNotMatch(app, /\.customFieldDefinitions\b/);
   assert.doesNotMatch(app, /\.customValues\b/);
@@ -37,18 +76,25 @@ test("editor consumes schema v2 custom definitions and values without legacy fie
 });
 
 test("custom property editor renders typed controls and normalizes typed values", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const templates = await readFile(
+    new URL("../features/inspector/templates.js", import.meta.url),
+    "utf8"
+  );
+  const app = await readFile(
+    new URL("../features/inspector/index.js", import.meta.url),
+    "utf8"
+  );
 
-  assert.match(app, /definition\.type\s*===\s*"number"[\s\S]*?type="number"/);
-  assert.match(app, /definition\.type\s*===\s*"checkbox"[\s\S]*?type="checkbox"/);
-  assert.match(app, /definition\.type\s*===\s*"multi-select"[\s\S]*?<select[^>]*multiple/);
-  assert.match(app, /definition\.type\s*===\s*"select"[\s\S]*?definition\.config\?\.options/);
-  assert.match(app, /definition\.type\s*===\s*"person"[\s\S]*?project\.people/);
-  assert.match(app, /definition\.type\s*===\s*"attachment"[\s\S]*?附件功能待啟用/);
+  assert.match(templates, /definition\.type\s*===\s*"number"[\s\S]*?type="number"/);
+  assert.match(templates, /definition\.type\s*===\s*"checkbox"[\s\S]*?type="checkbox"/);
+  assert.match(templates, /definition\.type\s*===\s*"multi-select"[\s\S]*?<select[^>]*multiple/);
+  assert.match(templates, /definition\.type\s*===\s*"select"[\s\S]*?definition\.config\?\.options/);
+  assert.match(templates, /definition\.type\s*===\s*"person"[\s\S]*?project\.people/);
+  assert.match(templates, /definition\.type\s*===\s*"attachment"[\s\S]*?附件功能待啟用/);
   assert.match(app, /input\.type\s*===\s*"checkbox"[\s\S]*?input\.checked/);
   assert.match(app, /input\.multiple[\s\S]*?selectedOptions/);
-  assert.match(app, /definition\.type\s*===\s*"number"[\s\S]*?input\.value\s*===\s*""\s*\?\s*null/);
-  assert.match(app, /normalizePropertyValue\(definition,\s*raw\)/);
+  assert.match(app, /input\.type\s*===\s*"number"[\s\S]*?input\.value\s*===\s*""\s*\?\s*null/);
+  assert.match(app, /domain\.normalizePropertyValue\(definition,\s*raw\)/);
   assert.doesNotMatch(
     app,
     /\[input\.dataset\.propertyDefinitionId\]\s*:\s*parseInput\(input\)/
@@ -56,30 +102,38 @@ test("custom property editor renders typed controls and normalizes typed values"
 });
 
 test("invalid custom property input is rejected before state updates", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const app = await readFile(
+    new URL("../features/inspector/index.js", import.meta.url),
+    "utf8"
+  );
 
   assert.match(
     app,
-    /try\s*\{[\s\S]*?normalizePropertyValue\(definition,\s*raw\)[\s\S]*?\}\s*catch\s*\(error\)\s*\{[\s\S]*?toast\([^;]+;[\s\S]*?return;/
+    /try\s*\{[\s\S]*?domain\.normalizePropertyValue\(definition,\s*raw\)[\s\S]*?\}\s*catch\s*\(error\)\s*\{[\s\S]*?toast\([^;]+;[\s\S]*?return;/
   );
   assert.match(
     app,
-    /normalizePropertyValue\(definition,\s*raw\)[\s\S]*?updateSelectedNodeDebounced/
+    /domain\.normalizePropertyValue\(definition,\s*raw\)[\s\S]*?store\.transact/
   );
 });
 
-test("autosave validates the project before writing storage", async () => {
+test("composition root injects validation before writing storage", async () => {
   const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
-  const persistBody = app.match(/async function persistNow\(\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
 
   assert.match(app, /validateProject/);
-  assert.match(persistBody, /validateProject\(state\.project\)/);
-  assert.match(persistBody, /validateProject\(state\.project\)[\s\S]*?saveProject\(state\.project\)/);
-  assert.match(persistBody, /catch\s*\(error\)[\s\S]*?保存失敗[\s\S]*?toast/);
+  assert.match(app, /createEditorStore\(\{[\s\S]*?saveProject:[\s\S]*?validateProject/);
 });
 
 test("imported identifiers are escaped before entering HTML and SVG attributes", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const sources = await Promise.all([
+    "../features/library/index.js",
+    "../features/canvas/index.js",
+    "../features/canvas/render.js",
+    "../features/table/index.js",
+    "../features/inspector/templates.js",
+    "../features/analysis/index.js"
+  ].map((path) => readFile(new URL(path, import.meta.url), "utf8")));
+  const app = sources.join("\n");
 
   assert.match(app, /data-project-id="\$\{escapeAttribute\(project\.project\.id\)\}"/);
   assert.match(app, /data-graph-id="\$\{escapeAttribute\(crumb\.id\)\}"/);
@@ -88,29 +142,33 @@ test("imported identifiers are escaped before entering HTML and SVG attributes",
   assert.match(app, /data-edge-id="\$\{escapeAttribute\(edge\.id\)\}"/);
   assert.match(app, /data-warning-node="\$\{escapeAttribute\(item\.nodeId\s*\|\|\s*""\)\}"/);
   assert.match(app, /data-property-id="\$\{id\}"/);
-  assert.match(app, /<option value="\$\{escapeAttribute\(option\.id\)\}"/);
+  assert.match(app, /<option value="\$\{escapeAttribute\(key\)\}"/);
   assert.match(app, /value="\$\{escapeAttribute\(key\)\}"/);
 });
 
 test("node status labels are escaped before entering HTML text", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const app = await readFile(
+    new URL("../features/canvas/render.js", import.meta.url),
+    "utf8"
+  );
 
   assert.match(app, /escapeHtml\(statusLabel\(node\.status\)\)/);
   assert.doesNotMatch(app, /\$\{statusLabel\(node\.status\)\}/);
 });
 
 test("external node IDs are never interpolated into CSS selectors", async () => {
-  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  const app = await readFile(
+    new URL("../features/canvas/render.js", import.meta.url),
+    "utf8"
+  );
 
-  assert.match(app, /function findNodeCard\(nodeId\)/);
+  assert.match(app, /function findNodeCard\(nodeId,\s*root\s*=\s*document\)/);
   assert.match(
     app,
     /querySelectorAll\("\[data-node-id\]"\)[\s\S]*?card\.dataset\.nodeId\s*===\s*String\(nodeId\)/
   );
   assert.doesNotMatch(app, /querySelector\(`\[data-node-id="\$\{/);
 
-  const redrawBody = app.match(/function redrawEdgesFromDom\(\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
-  const portBody = app.match(/function getPortCenter\(nodeId,\s*portType\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
-  assert.match(redrawBody, /findNodeCard\(node\.id\)/);
-  assert.match(portBody, /findNodeCard\(nodeId\)/);
+  const redrawBody = app.match(/function redrawEdgesFromDom\(state,\s*elements\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  assert.match(redrawBody, /findNodeCard\(node\.id,\s*elements\["node-layer"\]\)/);
 });

@@ -1,0 +1,148 @@
+import { escapeAttribute, escapeHtml, sanitizeFilename } from "../../ui/format.js";
+
+export function createLibraryFeature({
+  store,
+  elements = {},
+  repository = {},
+  model = {},
+  toast = () => {},
+  window: host = globalThis
+} = {}) {
+  const controller = new AbortController();
+  const on = (target, type, listener) => target?.addEventListener?.(type, listener, {
+    signal: controller.signal
+  });
+
+  async function refresh() {
+    try {
+      const projects = await repository.listProjects();
+      projects.sort((a, b) =>
+        new Date(b.project.lastOpenedAt || b.updatedAt) -
+        new Date(a.project.lastOpenedAt || a.updatedAt));
+      store.updateEphemeral({ projects });
+    } catch (error) {
+      store.updateEphemeral({ projects: [] });
+      toast(`無法開啟本機專案庫：${error.message}`, "error");
+    }
+  }
+
+  async function open(projectId) {
+    const project = await repository.getProject(projectId);
+    if (!project) return toast("找不到專案", "error");
+    project.project.lastOpenedAt = new Date().toISOString();
+    await repository.saveProject(project);
+    store.openProject(project);
+  }
+
+  async function leave() {
+    try {
+      await store.flushSave();
+      store.closeProject();
+      await refresh();
+    } catch (error) {
+      toast(`保存失敗：${error.message}`, "error");
+    }
+  }
+
+  function render(state = store?.getState?.()) {
+    if (!state || !elements["project-grid"]) return;
+    const query = elements["project-search"]?.value.trim().toLowerCase() || "";
+    const projects = state.projects.filter((project) =>
+      [project.project.name, project.project.product, project.project.version]
+        .join(" ").toLowerCase().includes(query));
+    elements["empty-library"].hidden = state.projects.length > 0;
+    elements["project-grid"].innerHTML = projects.map((project) => `
+      <article class="project-card" data-project-id="${escapeAttribute(project.project.id)}">
+        <div class="project-card-header">
+          <span class="eyebrow">VSM / ${escapeHtml(project.project.version || "1.0")}</span>
+          <button class="card-menu" data-action="menu" title="更多操作">•••</button>
+        </div>
+        <h3>${escapeHtml(project.project.name)}</h3>
+        <p>${escapeHtml(project.project.product || "未設定產品或料號")}</p>
+        <div class="project-meta"><span>${project.nodes.length} 個工序</span>
+          <span>${project.graphs.length - 1} 個子流程</span>
+          <span>${new Date(project.updatedAt).toLocaleString("zh-TW")}</span></div>
+      </article>`).join("");
+  }
+
+  async function create(event) {
+    event.preventDefault();
+    if (event.submitter?.value === "cancel") return elements["project-dialog"].close();
+    const data = new FormData(event.currentTarget);
+    const project = model.createProject({
+      name: data.get("name"), product: data.get("product"), version: data.get("version")
+    });
+    await repository.saveProject(project);
+    elements["project-dialog"].close();
+    await refresh();
+    await open(project.project.id);
+  }
+
+  async function cardAction(event) {
+    const card = event.target.closest(".project-card");
+    if (!card) return;
+    const id = card.dataset.projectId;
+    if (!event.target.closest("[data-action='menu']")) return open(id);
+    event.stopPropagation();
+    const project = store.getState().projects.find((item) => item.project.id === id);
+    const action = host.prompt?.("輸入操作：rename、duplicate、delete", "rename");
+    if (action === "rename") {
+      const name = host.prompt?.("新的專案名稱", project.project.name);
+      if (name?.trim()) await repository.saveProject({
+        ...project, project: { ...project.project, name: name.trim() }
+      });
+    } else if (action === "duplicate") {
+      const copy = structuredClone(project);
+      copy.project.id = crypto.randomUUID();
+      copy.project.name += " - 複本";
+      await repository.saveProject(copy);
+    } else if (action === "delete" && host.confirm?.(`確定刪除「${project.project.name}」？`)) {
+      await repository.deleteProject(id);
+    }
+    await refresh();
+  }
+
+  async function importFile(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const project = model.deserializeProject(await file.text());
+      await repository.saveProject(project);
+      await refresh();
+      await open(project.project.id);
+      toast("JSON 專案已匯入");
+    } catch (error) {
+      toast(`匯入失敗：${error.message}`, "error");
+    } finally {
+      event.target.value = "";
+    }
+  }
+
+  function exportProject() {
+    const project = store.getState().project;
+    if (!project) return;
+    const blob = new Blob([model.serializeProject(project)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `${sanitizeFilename(project.project.name)}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    toast("已匯出完整 JSON 專案");
+  }
+
+  function bind() {
+    on(elements["new-project-button"], "click", () => {
+      elements["project-form"].reset();
+      elements["project-dialog"].showModal();
+    });
+    on(elements["project-form"], "submit", create);
+    on(elements["project-search"], "input", () => render());
+    on(elements["project-grid"], "click", cardAction);
+    on(elements["import-button"], "click", () => elements["import-input"].click());
+    on(elements["import-input"], "change", importFile);
+    on(elements["back-library-button"], "click", leave);
+    on(elements["export-button"], "click", exportProject);
+  }
+
+  return { bind, render, destroy: () => controller.abort(), refresh, open, leave };
+}
