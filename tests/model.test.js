@@ -630,6 +630,91 @@ test("validates person defaults and structured system person values", () => {
   }
 });
 
+test("validates built-in values from canonical node paths", () => {
+  let project = createProject({ name: "系統欄位值" });
+  project = addNode(project, project.graphs[0].id, { id: "node-1" });
+
+  for (const value of ["12", Number.POSITIVE_INFINITY]) {
+    const invalid = structuredClone(project);
+    invalid.nodes[0].vsm.cycleTime = value;
+    assert.throws(
+      () => validateProject(invalid),
+      /nodes\[0\]\.vsm\.cycleTime.*system:vsm\.cycleTime|number/i
+    );
+  }
+});
+
+test("validates quality controls and materials records", () => {
+  let project = createProject({ name: "結構化節點資料" });
+  project = addNode(project, project.graphs[0].id, { id: "node-1" });
+
+  const cases = [
+    ["qualityControls", [null], /nodes\[0\]\.qualityControls\[0\]/i],
+    ["qualityControls", [{ id: "qc-1", sampleSize: Number.NaN }], /sampleSize/i],
+    ["qualityControls", [{ id: "qc-1", defectRate: Number.POSITIVE_INFINITY }], /defectRate/i],
+    ["materials", [null], /nodes\[0\]\.materials\[0\]/i],
+    ["materials", [{ id: "material-1", usage: Number.NaN }], /usage/i],
+    ["materials", [{ id: "material-1", lossRate: Number.POSITIVE_INFINITY }], /lossRate/i],
+    ["materials", [{ id: "material-1", stock: Number.NaN }], /stock/i],
+    ["materials", [{ id: "material-1", safetyStock: Number.NaN }], /safetyStock/i]
+  ];
+  for (const [field, value, pattern] of cases) {
+    const invalid = structuredClone(project);
+    invalid.nodes[0][field] = value;
+    assert.throws(() => validateProject(invalid), pattern);
+  }
+});
+
+test("validates edge type transportation and rework records", () => {
+  let project = createProject({ name: "連線結構" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "a" });
+  project = addNode(project, graphId, { id: "b" });
+  project = addEdge(project, graphId, { id: "edge-1", source: "a", target: "b" });
+
+  const invalidType = structuredClone(project);
+  invalidType.edges[0].type = "unknown";
+  assert.throws(() => validateProject(invalidType), /edges\[0\]\.type/i);
+
+  for (const [transportation, pattern] of [
+    [null, /edges\[0\]\.transportation/i],
+    [{ duration: Number.NaN, distance: 0, batchSize: 0 }, /duration/i],
+    [{ duration: 0, distance: Number.POSITIVE_INFINITY, batchSize: 0 }, /distance/i],
+    [{ duration: 0, distance: 0, batchSize: Number.NaN }, /batchSize/i]
+  ]) {
+    const invalid = structuredClone(project);
+    invalid.edges[0].transportation = transportation;
+    assert.throws(() => validateProject(invalid), pattern);
+  }
+
+  const invalidRework = structuredClone(project);
+  invalidRework.edges[0].type = "rework";
+  invalidRework.edges[0].rework = { maxAttempts: 0 };
+  assert.throws(() => validateProject(invalidRework), /edges\[0\]\.rework\.maxAttempts/i);
+});
+
+test("deserialization reports malformed structured records through validation", () => {
+  let project = createProject({ name: "結構反序列化" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "a" });
+  project = addNode(project, graphId, { id: "b" });
+  project = addEdge(project, graphId, { source: "a", target: "b" });
+
+  const invalidQuality = structuredClone(project);
+  invalidQuality.nodes[0].qualityControls = [null];
+  assert.throws(
+    () => deserializeProject(JSON.stringify(invalidQuality)),
+    /nodes\[0\]\.qualityControls\[0\]/i
+  );
+
+  const invalidTransportation = structuredClone(project);
+  invalidTransportation.edges[0].transportation = null;
+  assert.throws(
+    () => deserializeProject(JSON.stringify(invalidTransportation)),
+    /edges\[0\]\.transportation/i
+  );
+});
+
 test("migrates legacy labor owner names into deterministic project people", () => {
   const legacy = createLegacyProjectFixture();
   legacy.people = [{ id: "existing-person", name: "既有人員", active: false }];
@@ -639,7 +724,7 @@ test("migrates legacy labor owner names into deterministic project people", () =
     ...structuredClone(legacy.nodes[1]),
     id: "legacy-node-3",
     name: "既有人員節點",
-    labor: { owner: "existing-person" }
+    labor: { owner: "既有人員" }
   });
 
   const first = migrateProject(legacy);
@@ -656,6 +741,49 @@ test("migrates legacy labor owner names into deterministic project people", () =
   assert.equal(first.people.filter((person) => person.name === "王小明").length, 1);
   assert.deepEqual(second, first);
   assert.equal(validateProject(first), true);
+});
+
+test("migrates legacy owner text by normalized name instead of matching person IDs", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.people = [{ id: "Alice", name: "Bob" }];
+  legacy.nodes[0].labor.owner = "Alice";
+
+  const migrated = migrateProject(legacy);
+  const alice = migrated.people.find((person) => person.name === "Alice");
+
+  assert.ok(alice);
+  assert.notEqual(alice.id, "Alice");
+  assert.equal(migrated.nodes[0].labor.owner, alice.id);
+});
+
+test("rejects ambiguous normalized legacy owner names", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.people = [
+    { id: "person-1", name: "Alice" },
+    { id: "person-2", name: " Alice " }
+  ];
+  legacy.nodes[0].labor.owner = "Alice";
+
+  assert.throws(() => migrateProject(legacy), /ambiguous.*Alice|Alice.*ambiguous/i);
+});
+
+test("resolves deterministic legacy property ID collisions without data loss", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.customFieldDefinitions = [
+    { key: "a_7197", label: "A", type: "text" },
+    { id: "legacy:property-26fcb967", key: "b_46640", label: "B", type: "text" }
+  ];
+  legacy.nodes[0].customValues = { a_7197: "first", b_46640: "second" };
+
+  const first = migrateProject(legacy);
+  const second = migrateProject(legacy);
+  const definitions = first.propertyDefinitions.filter((item) => !item.system);
+
+  assert.equal(definitions.length, 2);
+  assert.notEqual(definitions[0].id, definitions[1].id);
+  assert.equal(first.nodes[0].propertyValues[definitions[0].id], "first");
+  assert.equal(first.nodes[0].propertyValues[definitions[1].id], "second");
+  assert.deepEqual(second, first);
 });
 
 test("migrated system definitions cannot be removed or change type", () => {

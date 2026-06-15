@@ -226,7 +226,8 @@ export function migrateProject(value) {
     throw new Error(`不支援的格式版本：${value.schemaVersion ?? "未知"}`);
   }
   const next = clone(value);
-  if (next.schemaVersion === 1) migrateLegacyProject(next);
+  const isLegacy = next.schemaVersion === 1;
+  if (isLegacy) migrateLegacyProject(next);
   if (Array.isArray(next.nodes)) {
     next.nodes = next.nodes.map((node, nodeIndex) => {
       if (!isPlainObject(node)) return node;
@@ -238,7 +239,9 @@ export function migrateProject(value) {
       const migrated = {
         ...node,
         qualityControls: qualityControls.map((quality, qualityIndex) =>
-          normalizeQualityControl(quality, `legacy-quality:${stableToken(node.id || nodeIndex)}:${qualityIndex}`)
+          isPlainObject(quality)
+            ? normalizeQualityControl(quality, `legacy-quality:${stableToken(node.id || nodeIndex)}:${qualityIndex}`)
+            : quality
         )
       };
       delete migrated.quality;
@@ -248,7 +251,13 @@ export function migrateProject(value) {
   if (Array.isArray(next.edges)) {
     next.edges = next.edges.map((edge) =>
       isPlainObject(edge)
-        ? { ...edge, transportation: normalizeTransportation(edge.transportation) }
+        ? {
+            ...edge,
+            transportation:
+              isLegacy || isPlainObject(edge.transportation)
+                ? normalizeTransportation(edge.transportation || {})
+                : edge.transportation
+          }
         : edge
     );
   }
@@ -357,11 +366,8 @@ export function validateProject(value) {
     for (const field of ["qualityControls", "materials"]) {
       if (!Array.isArray(node[field])) throw new Error(`${path}.${field} must be an array`);
     }
-    for (const field of ["createdAt", "updatedAt"]) {
-      if (!isTimezoneIsoTimestamp(node[field])) {
-        throw new Error(`${path}.${field} must be a timezone-bearing ISO timestamp`);
-      }
-    }
+    validateQualityControls(node.qualityControls, path);
+    validateMaterials(node.materials, path);
     for (const definitionId of Object.keys(node.propertyValues)) {
       const definition = definitionsById.get(definitionId);
       if (!definition) {
@@ -381,12 +387,20 @@ export function validateProject(value) {
       }
     }
     for (const definition of definitions) {
-      if (!definition.system || definition.type !== "person") continue;
-      validatePersonReference(
-        getPathValue(node, definition.path),
-        peopleIds,
-        `${path}.${definition.path} (${definition.id})`
-      );
+      if (!definition.system) continue;
+      const systemValue = getPathValue(node, definition.path);
+      try {
+        validatePropertyValue(definition, systemValue);
+      } catch (error) {
+        throw new Error(`${path}.${definition.path} (${definition.id}): ${error.message}`);
+      }
+      if (definition.type === "person") {
+        validatePersonReference(
+          systemValue,
+          peopleIds,
+          `${path}.${definition.path} (${definition.id})`
+        );
+      }
     }
     if (node.subflowId !== null && node.subflowId !== undefined) {
       requireNonEmptyString(node.subflowId, `${path}.subflowId`);
@@ -424,6 +438,11 @@ export function validateProject(value) {
     for (const field of ["id", "graphId", "source", "target", "type"]) {
       requireNonEmptyString(edge[field], `${path}.${field}`);
     }
+    if (!["sequence", "parallel", "condition", "merge", "rework"].includes(edge.type)) {
+      throw new Error(`${path}.type is unsupported: ${edge.type}`);
+    }
+    validateTransportation(edge.transportation, path);
+    if (edge.type === "rework") validateRework(edge.rework, path);
     if (!graphIds.has(edge.graphId)) {
       throw new Error(`${path}.graphId references missing graph: ${edge.graphId}`);
     }
@@ -446,6 +465,12 @@ function migrateLegacyProject(project) {
     ? project.customFieldDefinitions
     : [];
   const definitionByKey = new Map();
+  const occupiedDefinitionIds = new Set(definitions.map((definition) => definition.id));
+  const reservedLegacyIds = new Set(
+    legacyDefinitions
+      .map((definition) => definition?.id)
+      .filter((id) => typeof id === "string" && isSafeCustomPropertyId(id))
+  );
   for (const [index, legacy] of legacyDefinitions.entries()) {
     if (!isPlainObject(legacy)) throw new Error(`Migration error: custom definition ${index} is invalid`);
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(legacy.key || "")) {
@@ -454,9 +479,15 @@ function migrateLegacyProject(project) {
     if (definitionByKey.has(legacy.key)) {
       throw new Error(`Migration error: duplicate custom property key: ${legacy.key}`);
     }
-    const definition = migrateLegacyDefinition(legacy, index);
+    const definition = migrateLegacyDefinition(
+      legacy,
+      index,
+      occupiedDefinitionIds,
+      reservedLegacyIds
+    );
     validatePropertyDefinition(definition, definitions);
     definitions.push(definition);
+    occupiedDefinitionIds.add(definition.id);
     definitionByKey.set(legacy.key, definition);
   }
 
@@ -484,12 +515,16 @@ function migrateLegacyProject(project) {
   delete project.customFieldDefinitions;
 }
 
-function migrateLegacyDefinition(legacy, index) {
+function migrateLegacyDefinition(legacy, index, occupiedIds, reservedIds) {
   const type = migrateLegacyType(legacy.type);
   const requestedId = typeof legacy.id === "string" ? legacy.id : "";
-  const id = isSafeCustomPropertyId(requestedId)
+  const baseId = isSafeCustomPropertyId(requestedId)
     ? requestedId
     : `legacy:${stableToken(`${legacy.key}:${requestedId}:${index}`)}`;
+  const blockedIds = isSafeCustomPropertyId(requestedId)
+    ? occupiedIds
+    : new Set([...occupiedIds, ...reservedIds]);
+  const id = uniqueDeterministicId(baseId, blockedIds);
   const config = isPlainObject(legacy.config) ? clone(legacy.config) : {};
   if (legacy.unit !== undefined && config.unit === undefined) config.unit = legacy.unit;
   const definition = createPropertyDefinition({
@@ -532,6 +567,13 @@ function isSafeCustomPropertyId(id) {
 
 function stableToken(value) {
   return `property-${stableHash(value)}`;
+}
+
+function uniqueDeterministicId(baseId, occupiedIds) {
+  if (!occupiedIds.has(baseId)) return baseId;
+  let suffix = 2;
+  while (occupiedIds.has(`${baseId}-${suffix}`)) suffix += 1;
+  return `${baseId}-${suffix}`;
 }
 
 function normalizeQualityControl(value = {}, fallbackId) {
@@ -624,29 +666,52 @@ function requireUniqueId(ids, id, path) {
   ids.add(id);
 }
 
-function isTimezoneIsoTimestamp(value) {
-  return (
-    typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-    isValidCalendarDate(value.slice(0, 10)) &&
-    !Number.isNaN(Date.parse(value))
-  );
-}
-
-function isValidCalendarDate(value) {
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  );
-}
-
 function validatePersonReference(value, peopleIds, path) {
   if (value === null || value === undefined || value === "") return;
   if (typeof value !== "string" || !peopleIds.has(value)) {
     throw new Error(`${path} references missing person: ${value}`);
+  }
+}
+
+function validateQualityControls(records, nodePath) {
+  for (const [index, record] of records.entries()) {
+    const path = `${nodePath}.qualityControls[${index}]`;
+    if (!isPlainObject(record)) throw new Error(`${path} must be an object`);
+    if (typeof record.id !== "string") throw new Error(`${path}.id must be a string`);
+    validateOptionalFiniteNumber(record.sampleSize, `${path}.sampleSize`);
+    validateOptionalFiniteNumber(record.defectRate, `${path}.defectRate`);
+  }
+}
+
+function validateMaterials(records, nodePath) {
+  for (const [index, record] of records.entries()) {
+    const path = `${nodePath}.materials[${index}]`;
+    if (!isPlainObject(record)) throw new Error(`${path} must be an object`);
+    for (const field of ["usage", "lossRate", "stock", "safetyStock"]) {
+      validateOptionalFiniteNumber(record[field], `${path}.${field}`);
+    }
+  }
+}
+
+function validateTransportation(value, edgePath) {
+  const path = `${edgePath}.transportation`;
+  if (!isPlainObject(value)) throw new Error(`${path} must be an object`);
+  for (const field of ["duration", "distance", "batchSize"]) {
+    if (!Number.isFinite(value[field])) throw new Error(`${path}.${field} must be a finite number`);
+  }
+}
+
+function validateRework(value, edgePath) {
+  const path = `${edgePath}.rework`;
+  if (!isPlainObject(value)) throw new Error(`${path} must be an object`);
+  if (!Number.isFinite(value.maxAttempts) || value.maxAttempts <= 0) {
+    throw new Error(`${path}.maxAttempts must be a positive finite number`);
+  }
+}
+
+function validateOptionalFiniteNumber(value, path) {
+  if (value !== undefined && !Number.isFinite(value)) {
+    throw new Error(`${path} must be a finite number`);
   }
 }
 
@@ -658,25 +723,27 @@ function getPathValue(object, path) {
 
 function migrateLegacyLaborOwners(project) {
   if (!Array.isArray(project.nodes)) return;
-  const peopleById = new Map();
   const peopleByName = new Map();
   const usedIds = new Set();
   for (const person of project.people) {
     if (!isPlainObject(person) || typeof person.id !== "string") continue;
-    peopleById.set(person.id, person);
     usedIds.add(person.id);
     const normalizedName = normalizeLegacyPersonName(person.name);
-    if (normalizedName && !peopleByName.has(normalizedName)) {
-      peopleByName.set(normalizedName, person);
-    }
+    if (!normalizedName) continue;
+    if (!peopleByName.has(normalizedName)) peopleByName.set(normalizedName, []);
+    peopleByName.get(normalizedName).push(person);
   }
 
   for (const node of project.nodes) {
     const owner = node?.labor?.owner;
     if (typeof owner !== "string" || !owner.trim()) continue;
-    if (peopleById.has(owner)) continue;
     const normalizedName = normalizeLegacyPersonName(owner);
-    let person = peopleByName.get(normalizedName);
+    const matches = peopleByName.get(normalizedName) || [];
+    const uniqueMatches = [...new Map(matches.map((person) => [person.id, person])).values()];
+    if (uniqueMatches.length > 1) {
+      throw new Error(`Migration error: ambiguous legacy labor owner name: ${owner.trim()}`);
+    }
+    let person = uniqueMatches[0];
     if (!person) {
       const baseId = `legacy-person-${stableHash(normalizedName)}`;
       let id = baseId;
@@ -684,8 +751,7 @@ function migrateLegacyLaborOwners(project) {
       while (usedIds.has(id)) id = `${baseId}-${suffix++}`;
       person = { id, name: owner.trim(), role: "owner", active: true };
       project.people.push(person);
-      peopleById.set(id, person);
-      peopleByName.set(normalizedName, person);
+      peopleByName.set(normalizedName, [person]);
       usedIds.add(id);
     }
     node.labor.owner = person.id;
