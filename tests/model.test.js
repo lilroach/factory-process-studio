@@ -1,0 +1,397 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  addEdge,
+  addNode,
+  createProject,
+  createSubflow,
+  deserializeProject,
+  migrateProject,
+  reconnectEdge,
+  serializeProject,
+  updateNode,
+  validateProject
+} from "../core/model.js";
+import {
+  deactivateProperty,
+  updatePropertyDefinition
+} from "../core/properties.js";
+
+function createLegacyProjectFixture() {
+  return {
+    schemaVersion: 1,
+    project: {
+      id: "legacy-project",
+      name: "舊版流程",
+      product: "Legacy",
+      version: "1.0",
+      mainGraphId: "legacy-main",
+      lastOpenedAt: "2025-01-02T03:04:05.000Z"
+    },
+    projectParameters: {
+      demand: 100,
+      targetYield: 95,
+      shiftMinutes: 480,
+      quantityUnit: "件",
+      timeUnit: "分鐘"
+    },
+    customFieldDefinitions: [],
+    graphs: [{ id: "legacy-main", name: "主流程", kind: "main", parentNodeId: null }],
+    nodes: [
+      {
+        id: "legacy-node",
+        graphId: "legacy-main",
+        type: "process",
+        name: "檢驗",
+        code: "",
+        department: "",
+        description: "",
+        status: "active",
+        position: { x: 320, y: 180 },
+        vsm: { cycleTime: 4 },
+        machine: {},
+        labor: {},
+        quality: { item: "尺寸", method: "卡尺", defectRate: 3 },
+        materials: [],
+        customValues: {},
+        subflowId: null
+      }
+    ],
+    edges: [
+      {
+        id: "legacy-edge",
+        graphId: "legacy-main",
+        source: "legacy-node",
+        target: "legacy-node-2",
+        type: "sequence"
+      }
+    ],
+    displayPreferences: { fields: [], graphViews: {} },
+    createdAt: "2025-01-01T00:00:00.000Z",
+    updatedAt: "2025-01-02T03:04:05.000Z"
+  };
+}
+
+test("creates schema v2 projects with shared property definitions", () => {
+  const project = createProject({ name: "馬達產線", product: "M-100" });
+
+  assert.equal(project.schemaVersion, 2);
+  assert.equal(project.project.name, "馬達產線");
+  assert.equal(project.graphs.length, 1);
+  assert.equal(project.graphs[0].kind, "main");
+  assert.ok(project.propertyDefinitions.some((item) => item.id === "system:vsm.cycleTime"));
+  assert.deepEqual(project.people, []);
+  assert.equal("customFieldDefinitions" in project, false);
+});
+
+test("rejects cycles on normal edges but allows controlled rework edges", () => {
+  let project = createProject({ name: "測試流程" });
+  project = addNode(project, project.graphs[0].id, { id: "a", name: "A" });
+  project = addNode(project, project.graphs[0].id, { id: "b", name: "B" });
+  project = addEdge(project, project.graphs[0].id, {
+    source: "a",
+    target: "b",
+    type: "sequence"
+  });
+
+  assert.throws(
+    () =>
+      addEdge(project, project.graphs[0].id, {
+        source: "b",
+        target: "a",
+        type: "sequence"
+      }),
+    /循環/
+  );
+
+  const withRework = addEdge(project, project.graphs[0].id, {
+    source: "b",
+    target: "a",
+    type: "rework",
+    rework: { reason: "尺寸不符", condition: "defectRate > 2", maxAttempts: 2 }
+  });
+  assert.equal(withRework.edges.at(-1).type, "rework");
+});
+
+test("creates one independent subflow per node", () => {
+  let project = createProject({ name: "主流程" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "assembly", name: "組裝" });
+  project = createSubflow(project, "assembly");
+
+  const node = project.nodes.find((item) => item.id === "assembly");
+  assert.ok(node.subflowId);
+  assert.equal(project.graphs.find((graph) => graph.id === node.subflowId).kind, "subflow");
+  assert.throws(() => createSubflow(project, "assembly"), /已有子流程/);
+});
+
+test("round trips project JSON without losing graph positions", () => {
+  let project = createProject({ name: "匯出測試" });
+  project = addNode(project, project.graphs[0].id, {
+    name: "裁切",
+    position: { x: 320, y: 180 }
+  });
+  project.propertyDefinitions.push({
+    id: "property-roundtrip",
+    key: "workNote",
+    name: "Work note",
+    description: "",
+    group: "custom",
+    type: "text",
+    required: false,
+    active: true,
+    system: false,
+    defaultValue: null,
+    display: { card: false, table: true, inspector: true },
+    order: 1,
+    config: {}
+  });
+  project.nodes[0].propertyValues["property-roundtrip"] = "保留";
+
+  const restored = deserializeProject(serializeProject(project));
+  assert.deepEqual(restored.nodes[0].position, { x: 320, y: 180 });
+  assert.equal(restored.project.name, "匯出測試");
+  assert.equal(restored.nodes[0].propertyValues["property-roundtrip"], "保留");
+  assert.equal(restored.schemaVersion, 2);
+});
+
+test("rejects unsupported future schema versions", () => {
+  const project = createProject({ name: "未來格式" });
+  project.schemaVersion = 99;
+
+  assert.throws(() => deserializeProject(JSON.stringify(project)), /不支援的格式版本/);
+});
+
+test("stores multiple quality control records on a node", () => {
+  let project = createProject({ name: "多重品管" });
+  project = addNode(project, project.graphs[0].id, {
+    name: "組裝",
+    qualityControls: [
+      { item: "外觀", method: "目視", defectRate: 1 },
+      { item: "扭力", method: "扭力計", defectRate: 2 }
+    ]
+  });
+
+  assert.equal(project.nodes[0].qualityControls.length, 2);
+  assert.equal(project.nodes[0].qualityControls[1].item, "扭力");
+});
+
+test("migrates a real schema v1 fixture including quality and transportation", () => {
+  const restored = deserializeProject(JSON.stringify(createLegacyProjectFixture()));
+
+  assert.equal(restored.schemaVersion, 2);
+  assert.equal(restored.nodes[0].qualityControls.length, 1);
+  assert.equal(restored.nodes[0].qualityControls[0].item, "尺寸");
+  assert.equal("quality" in restored.nodes[0], false);
+  assert.deepEqual(restored.edges[0].transportation, {
+    method: "",
+    duration: 0,
+    timeUnit: "minute",
+    distance: 0,
+    distanceUnit: "meter",
+    batchSize: 0,
+    owner: "",
+    notes: ""
+  });
+});
+
+test("stores product transportation settings on an edge", () => {
+  let project = createProject({ name: "運送設定" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "a", name: "A" });
+  project = addNode(project, graphId, { id: "b", name: "B" });
+  project = addEdge(project, graphId, {
+    source: "a",
+    target: "b",
+    transportation: {
+      method: "agv",
+      duration: 12,
+      timeUnit: "minute",
+      distance: 80,
+      distanceUnit: "meter",
+      batchSize: 20,
+      owner: "物流課",
+      notes: "每批配送"
+    }
+  });
+
+  assert.equal(project.edges[0].transportation.method, "agv");
+  assert.equal(project.edges[0].transportation.duration, 12);
+  assert.equal(project.edges[0].transportation.owner, "物流課");
+});
+
+test("migrates legacy custom definitions and values without mutating input", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.customFieldDefinitions = [
+    {
+      id: "legacy-field",
+      key: "temperature",
+      label: "溫度",
+      type: "percentage",
+      formula: "cycleTime * 2",
+      visibleWhen: "cycleTime > 0",
+      config: { unit: "celsius", precision: 1 }
+    },
+    { id: "bad legacy id!", key: "approved", label: "核准", type: "boolean" }
+  ];
+  legacy.nodes[0].customValues = { temperature: 80, approved: true };
+  const snapshot = structuredClone(legacy);
+
+  const restored = migrateProject(legacy);
+  const temperature = restored.propertyDefinitions.find((item) => item.key === "temperature");
+  const approved = restored.propertyDefinitions.find((item) => item.key === "approved");
+
+  assert.equal(restored.schemaVersion, 2);
+  assert.equal(temperature.id, "legacy-field");
+  assert.equal(temperature.type, "number");
+  assert.equal(temperature.formula, "cycleTime * 2");
+  assert.equal(temperature.visibleWhen, "cycleTime > 0");
+  assert.deepEqual(temperature.config, { unit: "celsius", precision: 1 });
+  assert.match(approved.id, /^[A-Za-z0-9][A-Za-z0-9:_-]{7,}$/);
+  assert.equal(approved.type, "checkbox");
+  assert.equal(restored.nodes[0].propertyValues[temperature.id], 80);
+  assert.equal(restored.nodes[0].propertyValues[approved.id], true);
+  assert.equal("customValues" in restored.nodes[0], false);
+  assert.equal("customFieldDefinitions" in restored, false);
+  assert.deepEqual(legacy, snapshot);
+  assert.deepEqual(migrateProject(legacy), restored);
+});
+
+test("rejects invalid or duplicate legacy custom keys instead of dropping values", () => {
+  for (const definitions of [
+    [{ id: "legacy-one", key: "not valid", label: "Invalid", type: "text" }],
+    [
+      { id: "legacy-one", key: "sameKey", label: "First", type: "text" },
+      { id: "legacy-two", key: "sameKey", label: "Second", type: "number" }
+    ]
+  ]) {
+    const legacy = createLegacyProjectFixture();
+    legacy.customFieldDefinitions = definitions;
+    assert.throws(() => migrateProject(legacy), /migration|key|duplicate/i);
+  }
+});
+
+test("adds node property storage and preserves createdAt when updating", () => {
+  let project = createProject({ name: "節點時間" });
+  project = addNode(project, project.graphs[0].id, { id: "timed-node" });
+  const createdAt = project.nodes[0].createdAt;
+  project.nodes[0].updatedAt = "2000-01-01T00:00:00.000Z";
+
+  project = updateNode(project, "timed-node", { name: "已更新" });
+
+  assert.deepEqual(project.nodes[0].propertyValues, {});
+  assert.equal(project.nodes[0].createdAt, createdAt);
+  assert.notEqual(project.nodes[0].updatedAt, "2000-01-01T00:00:00.000Z");
+});
+
+test("validates v2 project structure and property definitions", () => {
+  const project = createProject({ name: "驗證" });
+  assert.equal(validateProject(project), true);
+
+  const invalidPeople = structuredClone(project);
+  invalidPeople.people = {};
+  assert.throws(() => validateProject(invalidPeople), /people/i);
+
+  for (const key of ["graphs", "edges"]) {
+    const invalidCollection = structuredClone(project);
+    invalidCollection[key] = [null];
+    assert.throws(() => validateProject(invalidCollection), new RegExp(key, "i"));
+  }
+
+  const invalidValues = addNode(project, project.graphs[0].id, { id: "invalid-values" });
+  invalidValues.nodes[0].propertyValues = [];
+  assert.throws(() => validateProject(invalidValues), /propertyValues/i);
+
+  const invalidDefinition = structuredClone(project);
+  invalidDefinition.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime").type = "text";
+  assert.throws(() => validateProject(invalidDefinition), /system|built-in|type/i);
+});
+
+test("migrated system definitions cannot be removed or change type", () => {
+  const project = migrateProject(createLegacyProjectFixture());
+  const cycleTime = project.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime");
+
+  assert.throws(() => deactivateProperty(project, cycleTime.id), /system/i);
+  assert.throws(() => updatePropertyDefinition(project, cycleTime.id, { type: "text" }), /system/i);
+});
+
+test("reconnects either edge endpoint without losing edge metadata", () => {
+  let project = createProject({ name: "改接測試" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "a", name: "A" });
+  project = addNode(project, graphId, { id: "b", name: "B" });
+  project = addNode(project, graphId, { id: "c", name: "C" });
+  project = addEdge(project, graphId, {
+    id: "edge-1",
+    source: "a",
+    target: "b",
+    type: "condition",
+    label: "合格",
+    condition: "yieldRate >= 95",
+    probability: 80,
+    transportation: {
+      method: "agv",
+      duration: 8,
+      owner: "物流課"
+    }
+  });
+
+  project = reconnectEdge(project, "edge-1", "target", "c");
+  project = reconnectEdge(project, "edge-1", "source", "b");
+
+  assert.deepEqual(
+    {
+      id: project.edges[0].id,
+      source: project.edges[0].source,
+      target: project.edges[0].target,
+      type: project.edges[0].type,
+      label: project.edges[0].label,
+      condition: project.edges[0].condition,
+      method: project.edges[0].transportation.method,
+      duration: project.edges[0].transportation.duration,
+      owner: project.edges[0].transportation.owner
+    },
+    {
+      id: "edge-1",
+      source: "b",
+      target: "c",
+      type: "condition",
+      label: "合格",
+      condition: "yieldRate >= 95",
+      method: "agv",
+      duration: 8,
+      owner: "物流課"
+    }
+  );
+});
+
+test("allows multiple edges on the same input and output ports", () => {
+  let project = createProject({ name: "多線端點" });
+  const graphId = project.graphs[0].id;
+  for (const id of ["a", "b", "c", "d"]) {
+    project = addNode(project, graphId, { id, name: id.toUpperCase() });
+  }
+
+  project = addEdge(project, graphId, { source: "a", target: "c" });
+  project = addEdge(project, graphId, { source: "b", target: "c" });
+  project = addEdge(project, graphId, { source: "a", target: "d" });
+
+  assert.equal(project.edges.length, 3);
+  assert.equal(project.edges.filter((edge) => edge.target === "c").length, 2);
+  assert.equal(project.edges.filter((edge) => edge.source === "a").length, 2);
+});
+
+test("rejects invalid endpoint reconnections", () => {
+  let project = createProject({ name: "無效改接" });
+  const graphId = project.graphs[0].id;
+  for (const id of ["a", "b", "c"]) {
+    project = addNode(project, graphId, { id, name: id.toUpperCase() });
+  }
+  project = addEdge(project, graphId, { id: "ab", source: "a", target: "b" });
+  project = addEdge(project, graphId, { id: "bc", source: "b", target: "c" });
+
+  assert.throws(() => reconnectEdge(project, "ab", "target", "a"), /無效/);
+  assert.throws(() => reconnectEdge(project, "ab", "source", "c"), /循環/);
+  assert.throws(() => reconnectEdge(project, "ab", "side", "c"), /端點無效/);
+});
