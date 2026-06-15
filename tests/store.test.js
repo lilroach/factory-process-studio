@@ -221,6 +221,109 @@ test("an older save completion cannot mark a newer revision saved", async () => 
   assert.equal(store.getState().saveStatus, "saving");
 });
 
+test("a stale save rejection does not overwrite a newer revision", async () => {
+  const firstSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => firstSave.promise
+  });
+  store.openProject(projectFixture());
+  store.transact("first", (draft) => {
+    draft.project.name = "First";
+  });
+  const saving = store.flushSave();
+  store.transact("second", (draft) => {
+    draft.project.name = "Second";
+  });
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.reject(new Error("stale failure"));
+
+  await assert.rejects(saving, /stale failure/);
+  assert.equal(store.getState().project.project.name, "Second");
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "saving");
+  assert.equal(notifications, 0);
+});
+
+test("a stale save rejection does not pollute a closed store", async () => {
+  const firstSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => firstSave.promise
+  });
+  store.openProject(projectFixture());
+  store.transact("rename", (draft) => {
+    draft.project.name = "Changed";
+  });
+  const saving = store.flushSave();
+  store.closeProject();
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.reject(new Error("closed failure"));
+
+  await assert.rejects(saving, /closed failure/);
+  assert.equal(store.getState().project, null);
+  assert.equal(store.getState().dirty, false);
+  assert.equal(store.getState().saveStatus, "saved");
+  assert.equal(notifications, 0);
+});
+
+test("a stale save rejection does not pollute a newly opened project", async () => {
+  const firstSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => firstSave.promise
+  });
+  store.openProject(projectFixture("Project A"));
+  store.transact("rename", (draft) => {
+    draft.project.name = "Saving A";
+  });
+  const saving = store.flushSave();
+  const projectB = projectFixture("Project B");
+  projectB.project.id = "project-2";
+  store.openProject(projectB);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.reject(new Error("project A failure"));
+
+  await assert.rejects(saving, /project A failure/);
+  assert.equal(store.getState().project.project.id, "project-2");
+  assert.equal(store.getState().project.project.name, "Project B");
+  assert.equal(store.getState().dirty, false);
+  assert.equal(store.getState().saveStatus, "saved");
+  assert.equal(notifications, 0);
+});
+
+test("timer-triggered stale rejection is caught without changing newer state", async () => {
+  const scheduler = fakeScheduler();
+  const firstSave = deferred();
+  const store = createEditorStore({
+    saveProject: () => firstSave.promise,
+    schedule: scheduler.schedule,
+    cancelSchedule: scheduler.cancelSchedule
+  });
+  store.openProject(projectFixture());
+  store.transact("first", (draft) => {
+    draft.project.name = "First";
+  });
+  const timer = store.getState().autosaveTimer;
+  const timerRun = scheduler.run(timer);
+  store.transact("second", (draft) => {
+    draft.project.name = "Second";
+  });
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+
+  firstSave.reject(new Error("timer failure"));
+  await timerRun;
+
+  assert.equal(store.getState().project.project.name, "Second");
+  assert.equal(store.getState().dirty, true);
+  assert.equal(store.getState().saveStatus, "saving");
+  assert.equal(notifications, 0);
+});
+
 test("save failure marks error, stays dirty, notifies, and rethrows", async () => {
   const store = createEditorStore({
     saveProject: async () => {

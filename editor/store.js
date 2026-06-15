@@ -187,24 +187,28 @@ export function createEditorStore({
       await saveProject(project);
       markSaved(projectId, revision);
     } catch (error) {
-      state = { ...state, dirty: true, saveStatus: "error" };
-      notify();
+      if (matchesCurrentProjectRevision(projectId, revision)) {
+        state = { ...state, dirty: true, saveStatus: "error" };
+        notify();
+      }
       throw error;
     }
   }
 
   function markSaved(projectId, revision) {
-    if (
-      !state.project ||
-      getProjectId(state.project) !== projectId ||
-      state.revision !== revision
-    ) {
-      return false;
-    }
+    if (!matchesCurrentProjectRevision(projectId, revision)) return false;
     cancelAutosave();
     state = { ...state, dirty: false, saveStatus: "saved" };
     notify();
     return true;
+  }
+
+  function matchesCurrentProjectRevision(projectId, revision) {
+    return (
+      state.project !== null &&
+      getProjectId(state.project) === projectId &&
+      state.revision === revision
+    );
   }
 
   return {
