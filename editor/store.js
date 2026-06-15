@@ -25,9 +25,13 @@ export function createEditorStore({
   now = () => new Date().toISOString(),
   schedule = setTimeout,
   cancelSchedule = clearTimeout,
-  validateProject = null
+  validateProject = null,
+  onListenerError = (error) => console.error(error)
 } = {}) {
   if (typeof saveProject !== "function") throw new TypeError("saveProject must be a function");
+  if (typeof onListenerError !== "function") {
+    throw new TypeError("onListenerError must be a function");
+  }
 
   let state = createInitialState();
   let projectEpoch = 0;
@@ -45,7 +49,17 @@ export function createEditorStore({
   }
 
   function notify() {
-    for (const listener of [...listeners]) listener(getState());
+    for (const listener of [...listeners]) {
+      try {
+        listener(getState());
+      } catch (error) {
+        try {
+          onListenerError(error);
+        } catch {
+          // Listener reporting must not break a committed store mutation.
+        }
+      }
+    }
   }
 
   function cancelAutosave() {
@@ -55,12 +69,14 @@ export function createEditorStore({
     }
   }
 
-  function scheduleAutosave() {
-    cancelAutosave();
-    state.autosaveTimer = schedule(
-      () => flushSave().catch(() => {}),
-      autosaveDelay
-    );
+  function prepareScheduledAutosave(callback) {
+    return schedule(callback, autosaveDelay);
+  }
+
+  function commitScheduledState(nextState, timer) {
+    const previousTimer = state.autosaveTimer;
+    if (previousTimer !== null) cancelSchedule(previousTimer);
+    state = { ...nextState, autosaveTimer: timer };
   }
 
   function openProject(project) {
@@ -103,7 +119,7 @@ export function createEditorStore({
       options.recordHistory === false
         ? state.history
         : limitHistory([...state.history, { label, project: previous }]);
-    state = {
+    const nextState = {
       ...state,
       project: nextProject,
       history,
@@ -112,7 +128,8 @@ export function createEditorStore({
       saveStatus: "saving",
       revision: state.revision + 1
     };
-    scheduleAutosave();
+    const timer = prepareScheduledAutosave(() => flushSave().catch(() => {}));
+    commitScheduledState(nextState, timer);
     notify();
     return getState().project;
   }
@@ -140,7 +157,7 @@ export function createEditorStore({
     const entry = state.history.at(-1);
     const restored = clone(entry.project);
     restored.updatedAt = now();
-    state = {
+    const nextState = {
       ...state,
       project: restored,
       history: state.history.slice(0, -1),
@@ -154,7 +171,8 @@ export function createEditorStore({
       saveStatus: "saving",
       revision: state.revision + 1
     };
-    scheduleAutosave();
+    const timer = prepareScheduledAutosave(() => flushSave().catch(() => {}));
+    commitScheduledState(nextState, timer);
     notify();
     return true;
   }
@@ -164,7 +182,7 @@ export function createEditorStore({
     const entry = state.future.at(-1);
     const restored = clone(entry.project);
     restored.updatedAt = now();
-    state = {
+    const nextState = {
       ...state,
       project: restored,
       history: limitHistory([
@@ -178,7 +196,8 @@ export function createEditorStore({
       saveStatus: "saving",
       revision: state.revision + 1
     };
-    scheduleAutosave();
+    const timer = prepareScheduledAutosave(() => flushSave().catch(() => {}));
+    commitScheduledState(nextState, timer);
     notify();
     return true;
   }

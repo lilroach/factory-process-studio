@@ -11,12 +11,14 @@ export function currentEdges(state) {
 }
 
 export function selectedNode(state) {
+  if (state.currentGraphId === null || state.currentGraphId === undefined) return null;
   const id = state.selectedNodeIds?.values().next().value;
   if (id === undefined) return null;
-  return state.project?.nodes?.find((node) => node.id === id) ?? null;
+  return currentNodes(state).find((node) => node.id === id) ?? null;
 }
 
 export function selectedEdge(state) {
+  if (state.currentGraphId === null || state.currentGraphId === undefined) return null;
   if (state.selectedEdgeId === null || state.selectedEdgeId === undefined) return null;
-  return state.project?.edges?.find((edge) => edge.id === state.selectedEdgeId) ?? null;
+  return currentEdges(state).find((edge) => edge.id === state.selectedEdgeId) ?? null;
 }

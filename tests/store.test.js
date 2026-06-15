@@ -31,9 +31,11 @@ function projectFixture(name = "Original") {
 
 function fakeScheduler() {
   let nextId = 1;
+  let scheduleError = null;
   const callbacks = new Map();
   return {
     schedule(callback, delay) {
+      if (scheduleError) throw scheduleError;
       const id = nextId++;
       callbacks.set(id, { callback, delay });
       return id;
@@ -46,6 +48,12 @@ function fakeScheduler() {
       const entry = callbacks.get(id);
       callbacks.delete(id);
       await entry.callback();
+    },
+    failWith(error) {
+      scheduleError = error;
+    },
+    recover() {
+      scheduleError = null;
     }
   };
 }
@@ -143,6 +151,114 @@ test("subscriptions notify successful changes once and unsubscribe cleanly", () 
   unsubscribe();
   store.updateEphemeral({ viewMode: "table" });
   assert.equal(calls, 1);
+});
+
+test("listener errors are isolated and reported without escaping mutations", () => {
+  const listenerErrors = [];
+  const store = createEditorStore({
+    saveProject: async () => {},
+    onListenerError(error) {
+      listenerErrors.push(error);
+    }
+  });
+  store.openProject(projectFixture());
+  let secondListenerCalls = 0;
+  store.subscribe(() => {
+    throw new Error("listener failed");
+  });
+  store.subscribe(() => {
+    secondListenerCalls++;
+  });
+
+  assert.doesNotThrow(() => {
+    store.transact("rename", (draft) => {
+      draft.project.name = "Changed";
+    });
+  });
+
+  assert.equal(store.getState().project.project.name, "Changed");
+  assert.equal(secondListenerCalls, 1);
+  assert.equal(listenerErrors.length, 1);
+  assert.match(listenerErrors[0].message, /listener failed/);
+});
+
+test("transaction scheduling failure preserves state, history, revision, timer, and subscribers", () => {
+  const scheduler = fakeScheduler();
+  const store = createEditorStore({
+    saveProject: async () => {},
+    schedule: scheduler.schedule,
+    cancelSchedule: scheduler.cancelSchedule
+  });
+  store.openProject(projectFixture());
+  store.transact("first", (draft) => {
+    draft.project.name = "First";
+  });
+  const before = store.getState();
+  const timerCallbacks = new Map(scheduler.callbacks);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+  scheduler.failWith(new Error("schedule failed"));
+
+  assert.throws(
+    () =>
+      store.transact("second", (draft) => {
+        draft.project.name = "Second";
+      }),
+    /schedule failed/
+  );
+
+  assert.deepEqual(store.getState(), before);
+  assert.deepEqual(scheduler.callbacks, timerCallbacks);
+  assert.equal(notifications, 0);
+});
+
+test("undo scheduling failure rolls back without replacing the existing timer", () => {
+  const scheduler = fakeScheduler();
+  const store = createEditorStore({
+    saveProject: async () => {},
+    schedule: scheduler.schedule,
+    cancelSchedule: scheduler.cancelSchedule
+  });
+  store.openProject(projectFixture());
+  store.transact("rename", (draft) => {
+    draft.project.name = "Changed";
+  });
+  const before = store.getState();
+  const timerCallbacks = new Map(scheduler.callbacks);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+  scheduler.failWith(new Error("undo schedule failed"));
+
+  assert.throws(() => store.undo(), /undo schedule failed/);
+
+  assert.deepEqual(store.getState(), before);
+  assert.deepEqual(scheduler.callbacks, timerCallbacks);
+  assert.equal(notifications, 0);
+});
+
+test("redo scheduling failure rolls back without replacing the existing timer", () => {
+  const scheduler = fakeScheduler();
+  const store = createEditorStore({
+    saveProject: async () => {},
+    schedule: scheduler.schedule,
+    cancelSchedule: scheduler.cancelSchedule
+  });
+  store.openProject(projectFixture());
+  store.transact("rename", (draft) => {
+    draft.project.name = "Changed";
+  });
+  store.undo();
+  const before = store.getState();
+  const timerCallbacks = new Map(scheduler.callbacks);
+  let notifications = 0;
+  store.subscribe(() => notifications++);
+  scheduler.failWith(new Error("redo schedule failed"));
+
+  assert.throws(() => store.redo(), /redo schedule failed/);
+
+  assert.deepEqual(store.getState(), before);
+  assert.deepEqual(scheduler.callbacks, timerCallbacks);
+  assert.equal(notifications, 0);
 });
 
 test("history is capped at 60 and recordHistory false skips snapshots", () => {
@@ -661,4 +777,22 @@ test("selectors are null-safe and select within the current graph", () => {
   assert.deepEqual(currentEdges(state).map((edge) => edge.id), ["edge-1"]);
   assert.equal(selectedNode(state).id, "node-1");
   assert.equal(selectedEdge(state).id, "edge-1");
+});
+
+test("selected node and edge ignore stale selections outside the current graph", () => {
+  const state = {
+    project: projectFixture(),
+    currentGraphId: "main",
+    selectedNodeIds: new Set(["node-2"]),
+    selectedEdgeId: "edge-2"
+  };
+
+  assert.equal(selectedNode(state), null);
+  assert.equal(selectedEdge(state), null);
+
+  state.currentGraphId = null;
+  state.selectedNodeIds = new Set(["node-1"]);
+  state.selectedEdgeId = "edge-1";
+  assert.equal(selectedNode(state), null);
+  assert.equal(selectedEdge(state), null);
 });
