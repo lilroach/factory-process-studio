@@ -351,6 +351,9 @@ export function validateProject(value) {
     for (const field of ["id", "graphId", "type", "name"]) {
       requireNonEmptyString(node[field], `${path}.${field}`);
     }
+    if (!["active", "paused", "stopped"].includes(node.status)) {
+      throw new Error(`${path}.status must be active, paused, or stopped`);
+    }
     if (!graphIds.has(node.graphId)) {
       throw new Error(`${path}.graphId references missing graph: ${node.graphId}`);
     }
@@ -510,7 +513,8 @@ function migrateLegacyProject(project) {
       }
       const createdAt = node.createdAt || project.createdAt || project.project?.lastOpenedAt || "1970-01-01T00:00:00.000Z";
       const updatedAt = node.updatedAt || project.updatedAt || createdAt;
-      const migrated = { ...node, propertyValues, createdAt, updatedAt };
+      const status = node.status === undefined || node.status === null || node.status === "" ? "active" : node.status;
+      const migrated = { ...node, status, propertyValues, createdAt, updatedAt };
       delete migrated.customValues;
       return migrated;
     });

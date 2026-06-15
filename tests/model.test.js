@@ -196,6 +196,7 @@ test("migrates a real schema v1 fixture including quality and transportation", (
   const restored = deserializeProject(JSON.stringify(createLegacyProjectFixture()));
 
   assert.equal(restored.schemaVersion, 2);
+  assert.equal(restored.nodes[1].status, "active");
   assert.equal(restored.nodes[0].qualityControls.length, 1);
   assert.equal(restored.nodes[0].qualityControls[0].item, "尺寸");
   assert.equal("quality" in restored.nodes[0], false);
@@ -209,6 +210,16 @@ test("migrates a real schema v1 fixture including quality and transportation", (
     owner: "",
     notes: ""
   });
+});
+
+test("does not silently normalize unknown legacy node status", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.nodes[0].status = "legacy-running";
+
+  assert.throws(
+    () => deserializeProject(JSON.stringify(legacy)),
+    /nodes\[0\]\.status/i
+  );
 });
 
 test("stores product transportation settings on an edge", () => {
@@ -447,6 +458,8 @@ test("rejects malformed nodes and dangling node graph references", () => {
     ["graphId", "", /nodes\[0\]\.graphId/i],
     ["type", "", /nodes\[0\]\.type/i],
     ["name", "", /nodes\[0\]\.name/i],
+    ["status", undefined, /nodes\[0\]\.status/i],
+    ["status", '<img src=x onerror="alert(1)">', /nodes\[0\]\.status/i],
     ["position", { x: Number.NaN, y: 0 }, /nodes\[0\]\.position\.x/i],
     ["vsm", [], /nodes\[0\]\.vsm/i],
     ["machine", null, /nodes\[0\]\.machine/i],

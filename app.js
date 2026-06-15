@@ -470,7 +470,7 @@ function tableProcessRow(row, hasChildren, expanded, detail) {
           materialCount ? "" : "disabled"
         }>${materialCount} 項 ${detail === "materials" ? "⌃" : "⌄"}</button>
       </td>
-      <td><span class="table-status ${escapeAttribute(node.status)}">${statusLabel(node.status)}</span></td>
+      <td><span class="table-status ${escapeAttribute(node.status)}">${escapeHtml(statusLabel(node.status))}</span></td>
     </tr>
   `;
 }

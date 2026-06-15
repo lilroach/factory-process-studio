@@ -92,6 +92,13 @@ test("imported identifiers are escaped before entering HTML and SVG attributes",
   assert.match(app, /value="\$\{escapeAttribute\(key\)\}"/);
 });
 
+test("node status labels are escaped before entering HTML text", async () => {
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+
+  assert.match(app, /escapeHtml\(statusLabel\(node\.status\)\)/);
+  assert.doesNotMatch(app, /\$\{statusLabel\(node\.status\)\}/);
+});
+
 test("external node IDs are never interpolated into CSS selectors", async () => {
   const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
 
