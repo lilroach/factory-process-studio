@@ -228,7 +228,7 @@ function renderLibrary() {
         minute: "2-digit"
       });
       return `
-        <article class="project-card" data-project-id="${project.project.id}">
+        <article class="project-card" data-project-id="${escapeAttribute(project.project.id)}">
           <div class="project-card-header">
             <span class="eyebrow">VSM / ${escapeHtml(project.project.version || "1.0")}</span>
             <button class="card-menu" data-action="menu" title="更多操作">•••</button>
@@ -361,7 +361,7 @@ function renderBreadcrumbs() {
       (crumb, index) =>
         `${index ? '<span class="breadcrumb-separator">/</span>' : ""}<button class="breadcrumb ${
           index === crumbs.length - 1 ? "current" : ""
-        }" data-graph-id="${crumb.id}">${escapeHtml(crumb.name)}</button>`
+        }" data-graph-id="${escapeAttribute(crumb.id)}">${escapeHtml(crumb.name)}</button>`
     )
     .join("");
 }
@@ -372,7 +372,7 @@ function renderFieldMenu() {
   elements["field-display-menu"].innerHTML = [...FIELD_OPTIONS, ...custom]
     .map(
       ([key, label]) =>
-        `<label><input type="checkbox" value="${escapeHtml(key)}" ${selected.has(key) ? "checked" : ""}>${escapeHtml(
+        `<label><input type="checkbox" value="${escapeAttribute(key)}" ${selected.has(key) ? "checked" : ""}>${escapeHtml(
           label
         )}</label>`
     )
@@ -439,7 +439,7 @@ function tableProcessRow(row, hasChildren, expanded, detail) {
   const qualityCount = node.qualityControls?.length || 0;
   const materialCount = node.materials?.length || 0;
   return `
-    <tr class="process-row ${state.selectedNodeIds.has(node.id) ? "selected" : ""}" data-table-node-id="${node.id}">
+    <tr class="process-row ${state.selectedNodeIds.has(node.id) ? "selected" : ""}" data-table-node-id="${escapeAttribute(node.id)}">
       <td>
         <div class="process-tree-cell" style="padding-left:${row.depth * 26}px">
           ${
@@ -470,7 +470,7 @@ function tableProcessRow(row, hasChildren, expanded, detail) {
           materialCount ? "" : "disabled"
         }>${materialCount} 項 ${detail === "materials" ? "⌃" : "⌄"}</button>
       </td>
-      <td><span class="table-status ${escapeHtml(node.status)}">${statusLabel(node.status)}</span></td>
+      <td><span class="table-status ${escapeAttribute(node.status)}">${statusLabel(node.status)}</span></td>
     </tr>
   `;
 }
@@ -582,8 +582,8 @@ function renderNodeCard(node, selectedFields) {
   }
   if (!metrics.length) metrics.push(["狀態", node.status === "active" ? "運行中" : "暫停"]);
   return `
-    <article class="node-card ${node.type} ${state.selectedNodeIds.has(node.id) ? "selected" : ""}"
-      data-node-id="${node.id}" style="left:${node.position.x}px;top:${node.position.y}px">
+    <article class="node-card ${escapeAttribute(node.type)} ${state.selectedNodeIds.has(node.id) ? "selected" : ""}"
+      data-node-id="${escapeAttribute(node.id)}" style="left:${node.position.x}px;top:${node.position.y}px">
       <span class="port input" data-port="input" title="輸入"></span>
       <header class="node-header">
         <span class="node-type-mark">${mark}</span>
@@ -591,7 +591,7 @@ function renderNodeCard(node, selectedFields) {
           <strong>${escapeHtml(node.name)}</strong>
           <span>${escapeHtml(node.code || typeLabel)}${node.department ? ` / ${escapeHtml(node.department)}` : ""}</span>
         </span>
-        <span class="node-status ${escapeHtml(node.status)}"></span>
+        <span class="node-status ${escapeAttribute(node.status)}"></span>
       </header>
       <div class="node-body">
         ${metrics
@@ -623,7 +623,7 @@ function renderEdge(edge) {
   return `
     <path class="flow-edge ${edge.type === "rework" ? "rework" : ""} ${
       state.selectedEdgeId === edge.id ? "selected" : ""
-    }" data-edge-id="${edge.id}" d="${path}"></path>
+    }" data-edge-id="${escapeAttribute(edge.id)}" d="${path}"></path>
     <text class="edge-label" x="${midpoint.x}" y="${midpoint.y - 7}">${escapeHtml(label)}</text>
   `;
 }
@@ -640,9 +640,9 @@ function renderEdgeArrow(edge) {
   }" points="${arrowHeadPoints(start, end)}"></polygon>`;
   if (state.selectedEdgeId !== edge.id) return arrow;
   return `${arrow}
-    <circle class="edge-handle source" data-edge-id="${edge.id}" data-edge-endpoint="source"
+    <circle class="edge-handle source" data-edge-id="${escapeAttribute(edge.id)}" data-edge-endpoint="source"
       cx="${start.x}" cy="${start.y}" r="10"></circle>
-    <circle class="edge-handle target" data-edge-id="${edge.id}" data-edge-endpoint="target"
+    <circle class="edge-handle target" data-edge-id="${escapeAttribute(edge.id)}" data-edge-endpoint="target"
       cx="${end.x}" cy="${end.y}" r="10"></circle>`;
 }
 
@@ -766,7 +766,7 @@ function handleGlobalPointerMove(event) {
     const dx = point.x - state.drag.start.x;
     const dy = point.y - state.drag.start.y;
     for (const origin of state.drag.origins) {
-      const card = elements["node-layer"].querySelector(`[data-node-id="${origin.id}"]`);
+      const card = findNodeCard(origin.id);
       if (!card) continue;
       card.style.left = `${Math.round(origin.x + dx)}px`;
       card.style.top = `${Math.round(origin.y + dy)}px`;
@@ -806,7 +806,7 @@ function handleGlobalPointerUp(event) {
       recordHistory();
       const updates = new Map();
       for (const origin of state.drag.origins) {
-        const card = elements["node-layer"].querySelector(`[data-node-id="${origin.id}"]`);
+        const card = findNodeCard(origin.id);
         updates.set(origin.id, { x: parseFloat(card.style.left), y: parseFloat(card.style.top) });
       }
       for (const [id, position] of updates) state.project = updateNode(state.project, id, { position });
@@ -1400,7 +1400,7 @@ function renderAnalysis() {
     ? result.warnings
         .map(
           (item) =>
-            `<button class="warning-item ${item.severity}" data-warning-node="${item.nodeId || ""}">
+            `<button class="warning-item ${escapeAttribute(item.severity)}" data-warning-node="${escapeAttribute(item.nodeId || "")}">
               <span class="warning-dot"></span><span>${escapeHtml(item.message)}</span>
             </button>`
         )
@@ -1706,7 +1706,7 @@ function drawMinimap() {
 
 function redrawEdgesFromDom() {
   const virtualNodes = currentNodes().map((node) => {
-    const card = elements["node-layer"].querySelector(`[data-node-id="${node.id}"]`);
+    const card = findNodeCard(node.id);
     return card
       ? { ...node, position: { x: parseFloat(card.style.left), y: parseFloat(card.style.top) } }
       : node;
@@ -1718,8 +1718,16 @@ function redrawEdgesFromDom() {
   state.project.nodes = originalNodes;
 }
 
+function findNodeCard(nodeId) {
+  return (
+    [...elements["node-layer"].querySelectorAll("[data-node-id]")].find(
+      (card) => card.dataset.nodeId === String(nodeId)
+    ) || null
+  );
+}
+
 function getPortCenter(nodeId, portType) {
-  const card = elements["node-layer"].querySelector(`[data-node-id="${nodeId}"]`);
+  const card = findNodeCard(nodeId);
   const port = card?.querySelector(`.port.${portType}`);
   if (!card || !port) return null;
   const portRect = port.getBoundingClientRect();
@@ -1971,28 +1979,31 @@ function parseInput(input) {
 
 function field(label, name, value, type = "text", className = "", options = []) {
   if (type === "textarea") {
-    return `<label class="${className}">${label}<textarea name="${name}">${escapeHtml(value || "")}</textarea></label>`;
+    return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<textarea name="${escapeAttribute(name)}">${escapeHtml(value || "")}</textarea></label>`;
   }
   if (type === "select") {
-    return `<label class="${className}">${label}<select name="${name}">${options
-      .map(([key, text]) => `<option value="${key}" ${value === key ? "selected" : ""}>${text}</option>`)
+    return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<select name="${escapeAttribute(name)}">${options
+      .map(
+        ([key, text]) =>
+          `<option value="${escapeAttribute(key)}" ${value === key ? "selected" : ""}>${escapeHtml(text)}</option>`
+      )
       .join("")}</select></label>`;
   }
-  return `<label class="${className}">${label}<input name="${name}" type="${type}" value="${escapeAttribute(value ?? "")}"></label>`;
+  return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<input name="${escapeAttribute(name)}" type="${escapeAttribute(type)}" value="${escapeAttribute(value ?? "")}"></label>`;
 }
 
 function numberField(label, name, value, className = "") {
-  return `<label class="${className}">${label}<input name="${name}" type="number" step="any" value="${numberValue(value)}"></label>`;
+  return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<input name="${escapeAttribute(name)}" type="number" step="any" value="${numberValue(value)}"></label>`;
 }
 
 function materialInput(index, label, key, value, type = "text", className = "") {
-  return `<label class="${className}">${label}<input data-material-index="${index}" data-material-key="${key}" type="${type}" ${
+  return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<input data-material-index="${index}" data-material-key="${escapeAttribute(key)}" type="${escapeAttribute(type)}" ${
     type === "number" ? 'step="any"' : ""
   } value="${escapeAttribute(value ?? "")}"></label>`;
 }
 
 function qualityInput(index, label, key, value, type = "text", className = "") {
-  return `<label class="${className}">${label}<input data-quality-index="${index}" data-quality-key="${key}" type="${type}" ${
+  return `<label class="${escapeAttribute(className)}">${escapeHtml(label)}<input data-quality-index="${index}" data-quality-key="${escapeAttribute(key)}" type="${escapeAttribute(type)}" ${
     type === "number" ? 'step="any"' : ""
   } value="${escapeAttribute(value ?? "")}"></label>`;
 }

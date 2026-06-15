@@ -77,3 +77,33 @@ test("autosave validates the project before writing storage", async () => {
   assert.match(persistBody, /validateProject\(state\.project\)[\s\S]*?saveProject\(state\.project\)/);
   assert.match(persistBody, /catch\s*\(error\)[\s\S]*?保存失敗[\s\S]*?toast/);
 });
+
+test("imported identifiers are escaped before entering HTML and SVG attributes", async () => {
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+
+  assert.match(app, /data-project-id="\$\{escapeAttribute\(project\.project\.id\)\}"/);
+  assert.match(app, /data-graph-id="\$\{escapeAttribute\(crumb\.id\)\}"/);
+  assert.match(app, /data-table-node-id="\$\{escapeAttribute\(node\.id\)\}"/);
+  assert.match(app, /data-node-id="\$\{escapeAttribute\(node\.id\)\}"/);
+  assert.match(app, /data-edge-id="\$\{escapeAttribute\(edge\.id\)\}"/);
+  assert.match(app, /data-warning-node="\$\{escapeAttribute\(item\.nodeId\s*\|\|\s*""\)\}"/);
+  assert.match(app, /data-property-id="\$\{id\}"/);
+  assert.match(app, /<option value="\$\{escapeAttribute\(option\.id\)\}"/);
+  assert.match(app, /value="\$\{escapeAttribute\(key\)\}"/);
+});
+
+test("external node IDs are never interpolated into CSS selectors", async () => {
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+
+  assert.match(app, /function findNodeCard\(nodeId\)/);
+  assert.match(
+    app,
+    /querySelectorAll\("\[data-node-id\]"\)[\s\S]*?card\.dataset\.nodeId\s*===\s*String\(nodeId\)/
+  );
+  assert.doesNotMatch(app, /querySelector\(`\[data-node-id="\$\{/);
+
+  const redrawBody = app.match(/function redrawEdgesFromDom\(\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  const portBody = app.match(/function getPortCenter\(nodeId,\s*portType\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  assert.match(redrawBody, /findNodeCard\(node\.id\)/);
+  assert.match(portBody, /findNodeCard\(nodeId\)/);
+});
