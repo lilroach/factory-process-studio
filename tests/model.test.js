@@ -56,6 +56,20 @@ function createLegacyProjectFixture() {
         materials: [],
         customValues: {},
         subflowId: null
+      },
+      {
+        id: "legacy-node-2",
+        graphId: "legacy-main",
+        type: "process",
+        name: "包裝",
+        position: { x: 520, y: 180 },
+        vsm: {},
+        machine: {},
+        labor: {},
+        qualityControls: [],
+        materials: [],
+        customValues: {},
+        subflowId: null
       }
     ],
     edges: [
@@ -290,7 +304,7 @@ test("validates v2 project structure and property definitions", () => {
   assert.equal(validateProject(project), true);
 
   const invalidPeople = structuredClone(project);
-  invalidPeople.people = {};
+  invalidPeople.people = null;
   assert.throws(() => validateProject(invalidPeople), /people/i);
 
   for (const key of ["graphs", "edges"]) {
@@ -306,6 +320,173 @@ test("validates v2 project structure and property definitions", () => {
   const invalidDefinition = structuredClone(project);
   invalidDefinition.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime").type = "text";
   assert.throws(() => validateProject(invalidDefinition), /system|built-in|type/i);
+});
+
+test("rejects missing required system definitions during validation and deserialization", () => {
+  const emptyDefinitions = createProject({ name: "空定義" });
+  emptyDefinitions.propertyDefinitions = [];
+  assert.throws(() => validateProject(emptyDefinitions), /propertyDefinitions|system/i);
+
+  const missingSystem = createProject({ name: "缺系統定義" });
+  missingSystem.propertyDefinitions = missingSystem.propertyDefinitions.filter(
+    (item) => item.id !== "system:vsm.cycleTime"
+  );
+  assert.throws(() => validateProject(missingSystem), /system:vsm\.cycleTime/);
+  assert.throws(() => deserializeProject(JSON.stringify(missingSystem)), /system:vsm\.cycleTime/);
+
+  for (const [field, value] of [
+    ["key", "changedCycleTime"],
+    ["type", "text"],
+    ["path", "vsm.waitTime"],
+    ["system", false]
+  ]) {
+    const changedSystem = createProject({ name: `修改 ${field}` });
+    changedSystem.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime")[field] = value;
+    assert.throws(() => validateProject(changedSystem), /system:vsm\.cycleTime|system|built-in/i);
+  }
+});
+
+test("validates project identity and main graph references", () => {
+  for (const field of ["id", "name", "mainGraphId"]) {
+    const project = createProject({ name: "專案欄位" });
+    project.project[field] = "";
+    assert.throws(() => validateProject(project), new RegExp(`project\\.${field}`, "i"));
+  }
+
+  const danglingMainGraph = createProject({ name: "主流程參照" });
+  danglingMainGraph.project.mainGraphId = "missing-graph";
+  assert.throws(() => validateProject(danglingMainGraph), /project\.mainGraphId|missing-graph/i);
+});
+
+test("validates graph and node structure with locatable field errors", () => {
+  for (const [field, value, pattern] of [
+    ["id", "", /graphs\[0\]\.id/i],
+    ["name", "", /graphs\[0\]\.name/i],
+    ["kind", "other", /graphs\[0\]\.kind/i]
+  ]) {
+    const invalidGraph = createProject({ name: "圖結構" });
+    invalidGraph.graphs[0][field] = value;
+    assert.throws(() => validateProject(invalidGraph), pattern);
+  }
+});
+
+test("rejects malformed nodes and dangling node graph references", () => {
+  let project = createProject({ name: "節點結構" });
+  project = addNode(project, project.graphs[0].id, { id: "node-1" });
+
+  const invalidCases = [
+    ["id", "", /nodes\[0\]\.id/i],
+    ["graphId", "", /nodes\[0\]\.graphId/i],
+    ["type", "", /nodes\[0\]\.type/i],
+    ["name", "", /nodes\[0\]\.name/i],
+    ["position", { x: Number.NaN, y: 0 }, /nodes\[0\]\.position\.x/i],
+    ["vsm", [], /nodes\[0\]\.vsm/i],
+    ["machine", null, /nodes\[0\]\.machine/i],
+    ["labor", "invalid", /nodes\[0\]\.labor/i],
+    ["qualityControls", {}, /nodes\[0\]\.qualityControls/i],
+    ["materials", {}, /nodes\[0\]\.materials/i],
+    ["propertyValues", [], /nodes\[0\]\.propertyValues/i],
+    ["createdAt", "2026-06-15T00:00:00", /nodes\[0\]\.createdAt/i],
+    ["createdAt", "2026-02-30T00:00:00.000Z", /nodes\[0\]\.createdAt/i],
+    ["updatedAt", "not-a-date", /nodes\[0\]\.updatedAt/i]
+  ];
+  for (const [field, value, pattern] of invalidCases) {
+    const invalid = structuredClone(project);
+    invalid.nodes[0][field] = value;
+    assert.throws(() => validateProject(invalid), pattern);
+  }
+
+  const danglingGraph = structuredClone(project);
+  danglingGraph.nodes[0].graphId = "missing-graph";
+  assert.throws(() => validateProject(danglingGraph), /nodes\[0\]\.graphId|missing-graph/i);
+});
+
+test("deserialization reports malformed v2 nodes through project validation", () => {
+  const project = createProject({ name: "反序列化驗證" });
+  project.nodes = [null];
+
+  assert.throws(() => deserializeProject(JSON.stringify(project)), /nodes\[0\]/i);
+});
+
+test("deserialization does not mask null node or edge collections", () => {
+  for (const field of ["nodes", "edges"]) {
+    const project = createProject({ name: "集合驗證" });
+    project[field] = null;
+    assert.throws(() => deserializeProject(JSON.stringify(project)), new RegExp(field, "i"));
+  }
+});
+
+test("validates people records and unique IDs", () => {
+  const invalidPeople = [
+    [null, /people\[0\]/i],
+    [{ id: "", name: "No ID" }, /people\[0\]\.id/i],
+    [{ id: "person-1", name: "" }, /people\[0\]\.name/i]
+  ];
+  for (const [person, pattern] of invalidPeople) {
+    const project = createProject({ name: "人員" });
+    project.people = [person];
+    assert.throws(() => validateProject(project), pattern);
+  }
+
+  const duplicate = createProject({ name: "重複人員" });
+  duplicate.people = [
+    { id: "person-1", name: "甲" },
+    { id: "person-1", name: "乙", role: "owner", active: true }
+  ];
+  assert.throws(() => validateProject(duplicate), /people\[1\]\.id|duplicate/i);
+});
+
+test("allows presentation customization on required system definitions", () => {
+  const project = createProject({ name: "系統欄位顯示" });
+  const cycleTime = project.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime");
+  cycleTime.name = "節拍";
+  cycleTime.config.unit = "second";
+  cycleTime.display.card = true;
+  cycleTime.order = 999;
+
+  assert.equal(validateProject(project), true);
+});
+
+test("rejects duplicate definition IDs and keys", () => {
+  for (const field of ["id", "key"]) {
+    const project = createProject({ name: "重複定義" });
+    const duplicate = structuredClone(project.propertyDefinitions.at(-1));
+    duplicate.id = "property-duplicate";
+    duplicate.key = "duplicateKey";
+    duplicate.system = false;
+    delete duplicate.path;
+    duplicate[field] = project.propertyDefinitions[0][field];
+    project.propertyDefinitions.push(duplicate);
+    assert.throws(() => validateProject(project), /propertyDefinitions|already exists/i);
+  }
+});
+
+test("rejects dangling edge references and unknown custom property values", () => {
+  let project = createProject({ name: "參照驗證" });
+  const graphId = project.graphs[0].id;
+  project = addNode(project, graphId, { id: "a" });
+  project = addNode(project, graphId, { id: "b" });
+  project = addEdge(project, graphId, { id: "edge-1", source: "a", target: "b" });
+
+  for (const field of ["id", "graphId", "source", "target", "type"]) {
+    const invalid = structuredClone(project);
+    invalid.edges[0][field] = "";
+    assert.throws(() => validateProject(invalid), new RegExp(`edges\\[0\\]\\.${field}`, "i"));
+  }
+
+  for (const [field, value, pattern] of [
+    ["graphId", "missing-graph", /edges\[0\]\.graphId/i],
+    ["source", "missing-node", /edges\[0\]\.source/i],
+    ["target", "missing-node", /edges\[0\]\.target/i]
+  ]) {
+    const invalid = structuredClone(project);
+    invalid.edges[0][field] = value;
+    assert.throws(() => validateProject(invalid), pattern);
+  }
+
+  const unknownProperty = structuredClone(project);
+  unknownProperty.nodes[0].propertyValues["property-missing"] = "lost";
+  assert.throws(() => validateProject(unknownProperty), /nodes\[0\]\.propertyValues.*property-missing/i);
 });
 
 test("migrated system definitions cannot be removed or change type", () => {

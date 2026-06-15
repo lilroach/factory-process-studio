@@ -226,25 +226,31 @@ export function migrateProject(value) {
   }
   const next = clone(value);
   if (next.schemaVersion === 1) migrateLegacyProject(next);
-  next.nodes = (next.nodes || []).map((node, nodeIndex) => {
-    const qualityControls = Array.isArray(node.qualityControls)
-      ? node.qualityControls
-      : node.quality
-        ? [node.quality]
-        : [];
-    const migrated = {
-      ...node,
-      qualityControls: qualityControls.map((quality, qualityIndex) =>
-        normalizeQualityControl(quality, `legacy-quality:${stableToken(node.id || nodeIndex)}:${qualityIndex}`)
-      )
-    };
-    delete migrated.quality;
-    return migrated;
-  });
-  next.edges = (next.edges || []).map((edge) => ({
-    ...edge,
-    transportation: normalizeTransportation(edge.transportation)
-  }));
+  if (Array.isArray(next.nodes)) {
+    next.nodes = next.nodes.map((node, nodeIndex) => {
+      if (!isPlainObject(node)) return node;
+      const qualityControls = Array.isArray(node.qualityControls)
+        ? node.qualityControls
+        : node.quality
+          ? [node.quality]
+          : [];
+      const migrated = {
+        ...node,
+        qualityControls: qualityControls.map((quality, qualityIndex) =>
+          normalizeQualityControl(quality, `legacy-quality:${stableToken(node.id || nodeIndex)}:${qualityIndex}`)
+        )
+      };
+      delete migrated.quality;
+      return migrated;
+    });
+  }
+  if (Array.isArray(next.edges)) {
+    next.edges = next.edges.map((edge) =>
+      isPlainObject(edge)
+        ? { ...edge, transportation: normalizeTransportation(edge.transportation) }
+        : edge
+    );
+  }
   return next;
 }
 
@@ -254,22 +260,112 @@ export function validateProject(value) {
     throw new Error(`不支援的格式版本：${value.schemaVersion ?? "未知"}`);
   }
   if (!isPlainObject(value.project)) throw new Error("專案缺少必要欄位：project");
+  for (const field of ["id", "name", "mainGraphId"]) {
+    requireNonEmptyString(value.project[field], `project.${field}`);
+  }
   for (const key of ["graphs", "nodes", "edges", "propertyDefinitions", "people"]) {
     if (!Array.isArray(value[key])) throw new Error(`專案欄位必須是陣列：${key}`);
   }
-  for (const key of ["graphs", "edges"]) {
-    if (value[key].some((item) => !isPlainObject(item))) {
-      throw new Error(`專案 ${key} 包含無效資料`);
-    }
-  }
+
   const definitions = [];
-  for (const definition of value.propertyDefinitions) {
-    validatePropertyDefinition(definition, definitions);
+  for (const [index, definition] of value.propertyDefinitions.entries()) {
+    try {
+      validatePropertyDefinition(definition, definitions);
+    } catch (error) {
+      throw new Error(`propertyDefinitions[${index}]: ${error.message}`);
+    }
     definitions.push(definition);
   }
-  for (const node of value.nodes) {
-    if (!isPlainObject(node)) throw new Error("節點資料無效");
-    if (!isPlainObject(node.propertyValues)) throw new Error("節點 propertyValues 必須是物件");
+  const definitionsById = new Map(definitions.map((definition) => [definition.id, definition]));
+  for (const required of createBuiltInPropertyDefinitions()) {
+    const actual = definitionsById.get(required.id);
+    if (!actual) throw new Error(`propertyDefinitions missing required system definition: ${required.id}`);
+    for (const field of ["id", "key", "type", "path", "system"]) {
+      if (actual[field] !== required[field]) {
+        throw new Error(`propertyDefinitions ${required.id}.${field} must match the built-in registry`);
+      }
+    }
+  }
+
+  const graphIds = new Set();
+  for (const [index, graph] of value.graphs.entries()) {
+    const path = `graphs[${index}]`;
+    if (!isPlainObject(graph)) throw new Error(`${path} must be an object`);
+    requireNonEmptyString(graph.id, `${path}.id`);
+    requireNonEmptyString(graph.name, `${path}.name`);
+    if (!["main", "subflow"].includes(graph.kind)) {
+      throw new Error(`${path}.kind must be main or subflow`);
+    }
+    requireUniqueId(graphIds, graph.id, `${path}.id`);
+  }
+  if (!graphIds.has(value.project.mainGraphId)) {
+    throw new Error(`project.mainGraphId references missing graph: ${value.project.mainGraphId}`);
+  }
+
+  const nodeIds = new Set();
+  const nodesById = new Map();
+  for (const [index, node] of value.nodes.entries()) {
+    const path = `nodes[${index}]`;
+    if (!isPlainObject(node)) throw new Error(`${path} must be an object`);
+    for (const field of ["id", "graphId", "type", "name"]) {
+      requireNonEmptyString(node[field], `${path}.${field}`);
+    }
+    if (!graphIds.has(node.graphId)) {
+      throw new Error(`${path}.graphId references missing graph: ${node.graphId}`);
+    }
+    if (!isPlainObject(node.position)) throw new Error(`${path}.position must be an object`);
+    for (const coordinate of ["x", "y"]) {
+      if (!Number.isFinite(node.position[coordinate])) {
+        throw new Error(`${path}.position.${coordinate} must be a finite number`);
+      }
+    }
+    for (const field of ["vsm", "machine", "labor", "propertyValues"]) {
+      if (!isPlainObject(node[field])) throw new Error(`${path}.${field} must be an object`);
+    }
+    for (const field of ["qualityControls", "materials"]) {
+      if (!Array.isArray(node[field])) throw new Error(`${path}.${field} must be an array`);
+    }
+    for (const field of ["createdAt", "updatedAt"]) {
+      if (!isTimezoneIsoTimestamp(node[field])) {
+        throw new Error(`${path}.${field} must be a timezone-bearing ISO timestamp`);
+      }
+    }
+    for (const definitionId of Object.keys(node.propertyValues)) {
+      if (!definitionsById.has(definitionId)) {
+        throw new Error(`${path}.propertyValues references unknown definition: ${definitionId}`);
+      }
+    }
+    requireUniqueId(nodeIds, node.id, `${path}.id`);
+    nodesById.set(node.id, node);
+  }
+
+  const edgeIds = new Set();
+  for (const [index, edge] of value.edges.entries()) {
+    const path = `edges[${index}]`;
+    if (!isPlainObject(edge)) throw new Error(`${path} must be an object`);
+    for (const field of ["id", "graphId", "source", "target", "type"]) {
+      requireNonEmptyString(edge[field], `${path}.${field}`);
+    }
+    if (!graphIds.has(edge.graphId)) {
+      throw new Error(`${path}.graphId references missing graph: ${edge.graphId}`);
+    }
+    for (const endpoint of ["source", "target"]) {
+      const node = nodesById.get(edge[endpoint]);
+      if (!node) throw new Error(`${path}.${endpoint} references missing node: ${edge[endpoint]}`);
+      if (node.graphId !== edge.graphId) {
+        throw new Error(`${path}.${endpoint} references a node outside ${path}.graphId`);
+      }
+    }
+    requireUniqueId(edgeIds, edge.id, `${path}.id`);
+  }
+
+  const peopleIds = new Set();
+  for (const [index, person] of value.people.entries()) {
+    const path = `people[${index}]`;
+    if (!isPlainObject(person)) throw new Error(`${path} must be an object`);
+    requireNonEmptyString(person.id, `${path}.id`);
+    requireNonEmptyString(person.name, `${path}.name`);
+    requireUniqueId(peopleIds, person.id, `${path}.id`);
   }
   return true;
 }
@@ -297,20 +393,23 @@ function migrateLegacyProject(project) {
   project.schemaVersion = SCHEMA_VERSION;
   project.propertyDefinitions = definitions;
   project.people = Array.isArray(project.people) ? project.people : [];
-  project.nodes = (project.nodes || []).map((node) => {
-    const customValues = isPlainObject(node.customValues) ? node.customValues : {};
-    const propertyValues = isPlainObject(node.propertyValues) ? { ...node.propertyValues } : {};
-    for (const [key, value] of Object.entries(customValues)) {
-      const definition = definitionByKey.get(key);
-      if (!definition) throw new Error(`Migration error: custom value has no definition: ${key}`);
-      propertyValues[definition.id] = clone(value);
-    }
-    const createdAt = node.createdAt || project.createdAt || project.project?.lastOpenedAt || "1970-01-01T00:00:00.000Z";
-    const updatedAt = node.updatedAt || project.updatedAt || createdAt;
-    const migrated = { ...node, propertyValues, createdAt, updatedAt };
-    delete migrated.customValues;
-    return migrated;
-  });
+  if (Array.isArray(project.nodes)) {
+    project.nodes = project.nodes.map((node) => {
+      if (!isPlainObject(node)) return node;
+      const customValues = isPlainObject(node.customValues) ? node.customValues : {};
+      const propertyValues = isPlainObject(node.propertyValues) ? { ...node.propertyValues } : {};
+      for (const [key, value] of Object.entries(customValues)) {
+        const definition = definitionByKey.get(key);
+        if (!definition) throw new Error(`Migration error: custom value has no definition: ${key}`);
+        propertyValues[definition.id] = clone(value);
+      }
+      const createdAt = node.createdAt || project.createdAt || project.project?.lastOpenedAt || "1970-01-01T00:00:00.000Z";
+      const updatedAt = node.updatedAt || project.updatedAt || createdAt;
+      const migrated = { ...node, propertyValues, createdAt, updatedAt };
+      delete migrated.customValues;
+      return migrated;
+    });
+  }
   delete project.customFieldDefinitions;
 }
 
@@ -446,4 +545,34 @@ function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function requireNonEmptyString(value, path) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`${path} must be a non-empty string`);
+  }
+}
+
+function requireUniqueId(ids, id, path) {
+  if (ids.has(id)) throw new Error(`${path} must be unique; duplicate ID: ${id}`);
+  ids.add(id);
+}
+
+function isTimezoneIsoTimestamp(value) {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    isValidCalendarDate(value.slice(0, 10)) &&
+    !Number.isNaN(Date.parse(value))
+  );
+}
+
+function isValidCalendarDate(value) {
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
 }
