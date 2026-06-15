@@ -96,6 +96,34 @@ test("requires stable custom IDs and unique formula-safe keys", () => {
   assert.throws(() => validatePropertyDefinition(duplicate, [existing]), /key/i);
 });
 
+test("rejects reserved object keys and unregistered system definitions", () => {
+  for (const key of ["__proto__", "prototype", "constructor"]) {
+    assert.throws(() => definition("text", { key }), /reserved|key/i);
+  }
+  assert.throws(
+    () =>
+      createPropertyDefinition({
+        id: "system:unknown.value",
+        key: "unknownValue",
+        name: "Unknown",
+        type: "text",
+        system: true,
+        path: "unknown.value"
+      }),
+    /built-in|system/i
+  );
+  assert.throws(
+    () =>
+      createPropertyDefinition({
+        id: "system:vsm.cycleTime",
+        key: "customCycleTime",
+        name: "Fake custom system property",
+        type: "number"
+      }),
+    /system|reserved/i
+  );
+});
+
 test("normalizes and validates all writable property types", () => {
   const cases = [
     {
@@ -190,6 +218,24 @@ test("rejects values that violate type-specific constraints", () => {
   }
 });
 
+test("requires strict dates and timezone-bearing ISO timestamps", () => {
+  const date = definition("date");
+  assert.equal(validatePropertyValue(date, "2026-06-15"), true);
+  assert.throws(() => validatePropertyValue(date, "2026-06-15T00:00:00.000Z"), /date|YYYY-MM-DD/i);
+
+  const timestamps = createBuiltInPropertyDefinitions().filter((item) =>
+    ["createdTime", "modifiedTime"].includes(item.type)
+  );
+  for (const timestamp of timestamps) {
+    assert.equal(validatePropertyValue(timestamp, "2026-06-15T00:00:00.000Z"), true);
+    assert.equal(validatePropertyValue(timestamp, "2026-06-15T08:00:00+08:00"), true);
+    assert.throws(
+      () => validatePropertyValue(timestamp, "2026-06-15T08:00:00"),
+      /timezone|timestamp|ISO/i
+    );
+  }
+});
+
 test("uses stable select IDs and rejects duplicate option IDs", () => {
   assert.throws(
     () =>
@@ -203,6 +249,32 @@ test("uses stable select IDs and rejects duplicate option IDs", () => {
       }),
     /option.*id/i
   );
+});
+
+test("rejects malformed type configuration with domain errors", () => {
+  const invalidDefinitions = [
+    () => definition("text", { config: [] }),
+    () => definition("select", { config: { options: {} } }),
+    () => definition("select", { config: { options: [{ id: "", name: "Missing ID" }] } }),
+    () => definition("select", { config: { options: [{ id: "valid", name: 42 }] } }),
+    () => definition("number", { config: { precision: "2" } }),
+    () => definition("number", { config: { precision: -1 } }),
+    () => definition("number", { config: { min: "1" } }),
+    () => definition("number", { config: { max: Number.NaN } }),
+    () => definition("number", { config: { min: 10, max: 5 } })
+  ];
+
+  for (const createInvalidDefinition of invalidDefinitions) {
+    assert.throws(createInvalidDefinition, /config|option|precision|min|max/i);
+  }
+});
+
+test("definition validation includes default value validation", () => {
+  const invalidDefault = {
+    ...definition("number"),
+    defaultValue: "not-a-number"
+  };
+  assert.throws(() => validatePropertyDefinition(invalidDefault), /default|number/i);
 });
 
 test("sets custom values immutably and reads system values from their paths", () => {
@@ -225,16 +297,70 @@ test("sets custom values immutably and reads system values from their paths", ()
   assert.equal(node.vsm.cycleTime, 4);
 });
 
+test("property reads clone stored arrays and objects", () => {
+  const attachments = definition("attachment", { key: "files" });
+  const metadata = definition("formula", {
+    id: "property-metadata",
+    key: "metadata",
+    formula: "0"
+  });
+  const node = {
+    propertyValues: {
+      [CUSTOM_ID]: ["attachment-1"],
+      "property-metadata": { nested: { value: 1 } }
+    }
+  };
+
+  const files = getNodePropertyValue(node, attachments);
+  const object = getNodePropertyValue(node, metadata);
+  files.push("attachment-2");
+  object.nested.value = 2;
+
+  assert.deepEqual(node.propertyValues[CUSTOM_ID], ["attachment-1"]);
+  assert.deepEqual(node.propertyValues["property-metadata"], { nested: { value: 1 } });
+
+  const fields = projectNodeFields(node, [attachments, metadata]);
+  fields.files.push("attachment-3");
+  fields.metadata.nested.value = 3;
+  assert.deepEqual(node.propertyValues[CUSTOM_ID], ["attachment-1"]);
+  assert.deepEqual(node.propertyValues["property-metadata"], { nested: { value: 1 } });
+});
+
+test("rejects unsafe system paths without polluting object prototypes", () => {
+  const unsafeDefinitions = [
+    { id: "system:unsafe", key: "unsafe", type: "text", system: true, path: "__proto__.polluted" },
+    { id: "system:unsafe", key: "unsafe", type: "text", system: true, path: "value.prototype.polluted" },
+    { id: "system:unsafe", key: "unsafe", type: "text", system: true, path: "value.constructor.polluted" }
+  ];
+
+  for (const unsafe of unsafeDefinitions) {
+    assert.throws(() => getNodePropertyValue({}, unsafe), /unsafe|path/i);
+    assert.throws(() => setNodePropertyValue({}, unsafe, "yes"), /unsafe|path/i);
+  }
+  assert.equal({}.polluted, undefined);
+});
+
+test("property access rejects forged system definitions", () => {
+  const forged = {
+    id: "system:unknown.value",
+    key: "unknownValue",
+    name: "Unknown",
+    type: "text",
+    system: true,
+    path: "name",
+    config: {}
+  };
+
+  assert.throws(() => getNodePropertyValue({ name: "secret" }, forged), /built-in|system/i);
+  assert.throws(() => setNodePropertyValue({ name: "secret" }, forged, "changed"), /built-in|system/i);
+});
+
 test("formula and timestamp properties are read-only", () => {
-  for (const type of ["formula", "createdTime", "modifiedTime"]) {
-    const property = createPropertyDefinition({
-      id: `system:${type}`,
-      key: `${type}Value`,
-      name: type,
-      type,
-      system: true,
-      path: type === "createdTime" ? "createdAt" : "updatedAt"
-    });
+  const timestampProperties = createBuiltInPropertyDefinitions().filter((item) =>
+    ["createdTime", "modifiedTime"].includes(item.type)
+  );
+  const formula = definition("formula", { formula: "cycleTime * 2" });
+  for (const property of [formula, ...timestampProperties]) {
     assert.throws(
       () => setNodePropertyValue({ propertyValues: {} }, property, "2026-06-15T00:00:00.000Z"),
       /read-only/i
@@ -255,6 +381,74 @@ test("adds and updates definitions without mutating the project", () => {
   assert.deepEqual(project.propertyDefinitions, []);
   assert.equal(added.propertyDefinitions[0].name, "Priority");
   assert.equal(updated.propertyDefinitions[0].name, "Work priority");
+});
+
+test("definition updates renormalize defaults and reject defaults invalidated by config", () => {
+  const numeric = definition("number", {
+    defaultValue: 1.234,
+    config: { precision: 3 }
+  });
+  const numericProject = { propertyDefinitions: [numeric], nodes: [] };
+  const rounded = updatePropertyDefinition(numericProject, CUSTOM_ID, {
+    config: { precision: 1 }
+  });
+  assert.equal(rounded.propertyDefinitions[0].defaultValue, 1.2);
+
+  const select = definition("select", {
+    defaultValue: "normal",
+    config: {
+      options: [
+        { id: "normal", name: "Normal" },
+        { id: "urgent", name: "Urgent" }
+      ]
+    }
+  });
+  const selectProject = { propertyDefinitions: [select], nodes: [] };
+  assert.throws(
+    () =>
+      updatePropertyDefinition(selectProject, CUSTOM_ID, {
+        config: { options: [{ id: "urgent", name: "Urgent" }] }
+      }),
+    /default|option/i
+  );
+  assert.throws(
+    () => updatePropertyDefinition(numericProject, CUSTOM_ID, { defaultValue: "not-a-number" }),
+    /number|default/i
+  );
+
+  const usedOptionProject = {
+    propertyDefinitions: [
+      definition("select", {
+        config: {
+          options: [
+            { id: "normal", name: "Normal" },
+            { id: "urgent", name: "Urgent" }
+          ]
+        }
+      })
+    ],
+    nodes: [{ id: "node-1", propertyValues: { [CUSTOM_ID]: "normal" } }]
+  };
+  assert.throws(
+    () =>
+      updatePropertyDefinition(usedOptionProject, CUSTOM_ID, {
+        config: { options: [{ id: "urgent", name: "Urgent" }] }
+      }),
+    /existing|node-1|option/i
+  );
+});
+
+test("definition updates cannot change identity, ownership or storage path", () => {
+  const custom = definition("text");
+  const project = { propertyDefinitions: [custom], nodes: [] };
+
+  for (const changes of [
+    { id: "property-replaced" },
+    { system: true },
+    { path: "vsm.cycleTime" }
+  ]) {
+    assert.throws(() => updatePropertyDefinition(project, CUSTOM_ID, changes), /cannot|immutable/i);
+  }
 });
 
 test("system properties cannot be deactivated or have their type changed", () => {
@@ -306,6 +500,50 @@ test("reports incompatible nodes and refuses partial conversion", () => {
   assert.throws(() => convertPropertyType(project, CUSTOM_ID, "number"), /incompatible/i);
 });
 
+test("conversion includes defaults and avoids lossy empty-number conversion", () => {
+  const numeric = definition("number", {
+    defaultValue: 2.5,
+    config: {
+      precision: 1,
+      min: 0,
+      max: 10,
+      unit: "minute",
+      presentation: "compact"
+    }
+  });
+  const numericProject = {
+    propertyDefinitions: [numeric],
+    nodes: [{ id: "a", propertyValues: { [CUSTOM_ID]: 3 } }]
+  };
+  const toText = previewPropertyTypeConversion(numericProject, CUSTOM_ID, "text");
+
+  assert.equal(toText.compatible, true);
+  assert.equal(toText.convertedProject.propertyDefinitions[0].defaultValue, "2.5");
+  assert.deepEqual(toText.convertedProject.propertyDefinitions[0].config, {
+    presentation: "compact"
+  });
+
+  const invalidDefault = definition("text", { defaultValue: "not-a-number" });
+  const invalidDefaultProject = { propertyDefinitions: [invalidDefault], nodes: [] };
+  const defaultPreview = previewPropertyTypeConversion(invalidDefaultProject, CUSTOM_ID, "number");
+  assert.equal(defaultPreview.compatible, false);
+  assert.deepEqual(defaultPreview.incompatibleNodeIds, []);
+  assert.deepEqual(defaultPreview.convertedProject, invalidDefaultProject);
+
+  const emptyText = definition("text");
+  const emptyProject = {
+    propertyDefinitions: [emptyText],
+    nodes: [
+      { id: "empty", propertyValues: { [CUSTOM_ID]: "" } },
+      { id: "whitespace", propertyValues: { [CUSTOM_ID]: "   " } }
+    ]
+  };
+  const emptyPreview = previewPropertyTypeConversion(emptyProject, CUSTOM_ID, "number");
+  assert.equal(emptyPreview.compatible, false);
+  assert.deepEqual(emptyPreview.incompatibleNodeIds, ["empty", "whitespace"]);
+  assert.deepEqual(emptyPreview.convertedProject, emptyProject);
+});
+
 test("soft deactivate and restore preserve node values", () => {
   const custom = definition("text");
   const project = {
@@ -345,4 +583,5 @@ test("projects formula-safe keys from system paths and custom values", () => {
   assert.equal(fields.actualLabor, 3);
   assert.equal(fields.workNote, "ready");
   assert.equal("hiddenValue" in fields, false);
+  assert.equal(Object.getPrototypeOf(fields), null);
 });
