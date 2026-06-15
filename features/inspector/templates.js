@@ -98,11 +98,12 @@ export function qualityControlEditor(node) {
 }
 
 export function customFieldEditor(node, project, domain = {}) {
-  const definitions = customDefinitions(project);
-  const fields = domain.projectNodeFields?.(node, definitions) || {};
-  const evaluated = domain.evaluateFields?.(fields, definitions, project.projectParameters) || { values: fields, errors: {} };
-  return `${definitions.map((definition) => {
-    if (!isFieldVisible(definition, evaluated.values, project.projectParameters)) return "";
+  const definitions = project.propertyDefinitions || [];
+  const parameters = project.projectParameters;
+  const fields = domain.projectNodeFields(node, definitions, parameters);
+  const evaluated = domain.evaluateFields(fields, definitions, parameters);
+  return `${customDefinitions(project).map((definition) => {
+    if (!isFieldVisible(definition, evaluated.values, parameters)) return "";
     const error = evaluated.errors[definition.key];
     const value = definition.type === "formula" ? evaluated.values[definition.key] : node.propertyValues[definition.id];
     return `<label style="margin-top:10px">${escapeHtml(definition.label || definition.key)}

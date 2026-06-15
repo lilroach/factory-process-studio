@@ -5,6 +5,12 @@ export function createInspectorFeature({
   store, elements = {}, model = {}, domain = {}, toast = () => {},
   schedule = setTimeout, cancel = clearTimeout, window: host = globalThis
 } = {}) {
+  if (typeof domain.projectNodeFields !== "function") {
+    throw new TypeError("projectNodeFields must be a function");
+  }
+  if (typeof domain.evaluateFields !== "function") {
+    throw new TypeError("evaluateFields must be a function");
+  }
   const controller = new AbortController();
   let timer = null;
   function render(state = store?.getState?.()) {

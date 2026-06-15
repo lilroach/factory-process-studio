@@ -3,7 +3,9 @@ import { evaluateFields, isFieldVisible } from "./core/formula.js";
 import * as geometry from "./core/geometry.js";
 import * as model from "./core/model.js";
 import { validateProject } from "./core/model.js";
-import { addPropertyDefinition, normalizePropertyValue } from "./core/properties.js";
+import {
+  addPropertyDefinition, normalizePropertyValue, projectNodeFields
+} from "./core/properties.js";
 import * as storage from "./core/storage.js";
 import { buildTableRows } from "./core/table.js";
 import { createEditorStore } from "./editor/store.js";
@@ -43,7 +45,9 @@ export async function initialize({
   const tableFeature = createTableFeature({ ...shared, domain: { buildTableRows } });
   const inspectorFeature = createInspectorFeature({
     ...shared,
-    domain: { addPropertyDefinition, evaluateFields, normalizePropertyValue }
+    domain: {
+      addPropertyDefinition, evaluateFields, normalizePropertyValue, projectNodeFields
+    }
   });
   const analysisFeature = createAnalysisFeature({
     ...shared, domain: { analyzeGraph, evaluateFields }

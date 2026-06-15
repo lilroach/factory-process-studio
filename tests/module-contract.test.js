@@ -46,7 +46,10 @@ test("feature modules expose uniform lifecycle factories without importing each 
   for (const [path, factoryName] of modules) {
     const module = await import(new URL(path, root));
     assert.equal(typeof module[factoryName], "function", `${path} must export ${factoryName}`);
-    const feature = module[factoryName]({});
+    const dependencies = factoryName === "createInspectorFeature"
+      ? { domain: { projectNodeFields() {}, evaluateFields() {} } }
+      : {};
+    const feature = module[factoryName](dependencies);
     assert.equal(typeof feature.bind, "function", `${factoryName}.bind`);
     assert.equal(typeof feature.render, "function", `${factoryName}.render`);
     assert.equal(typeof feature.destroy, "function", `${factoryName}.destroy`);
@@ -158,6 +161,8 @@ test("inspector normalizes custom number input and commits through a transaction
     },
     model: { updateNode: (_draft, id, changes) => ({ id, changes }) },
     domain: {
+      projectNodeFields: () => ({}),
+      evaluateFields: () => ({ values: {}, errors: {} }),
       normalizePropertyValue: (_definition, value) => Number(value),
       addPropertyDefinition: () => {}
     },
@@ -176,6 +181,66 @@ test("inspector normalizes custom number input and commits through a transaction
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].result.changes.propertyValues["custom:number"], 42);
+});
+
+test("inspector projects system fields into formulas and visibility conditions", async () => {
+  const { evaluateFields } = await import("../core/formula.js");
+  const { projectNodeFields } = await import("../core/properties.js");
+  const { createInspectorFeature } = await import("../features/inspector/index.js");
+  const project = projectFixture();
+  project.nodes[0].vsm.cycleTime = 5;
+  project.nodes[0].propertyValues = {
+    "custom:visible": 7,
+    "custom:hidden": 8
+  };
+  project.propertyDefinitions = [
+    {
+      id: "system:vsm.cycleTime", key: "cycleTime", name: "Cycle time",
+      type: "number", system: true, active: true, path: "vsm.cycleTime"
+    },
+    {
+      id: "custom:formula", key: "doubleCycle", name: "Double cycle",
+      type: "formula", system: false, active: true, formula: "cycleTime * 2"
+    },
+    {
+      id: "custom:visible", key: "visibleField", name: "Visible field",
+      type: "number", system: false, active: true, visibleWhen: "cycleTime > 3"
+    },
+    {
+      id: "custom:hidden", key: "hiddenField", name: "Hidden field",
+      type: "number", system: false, active: true, visibleWhen: "cycleTime > 10"
+    }
+  ];
+  const content = fakeTarget();
+  const feature = createInspectorFeature({
+    store: {
+      getState: () => ({
+        project,
+        currentGraphId: "main",
+        selectedNodeIds: new Set(["node-1"]),
+        selectedEdgeId: null
+      })
+    },
+    elements: {
+      "inspector-content": content,
+      "inspector-empty": fakeTarget()
+    },
+    domain: { evaluateFields, projectNodeFields }
+  });
+
+  feature.render();
+
+  assert.match(content.innerHTML, /value="10" readonly/);
+  assert.match(content.innerHTML, /Visible field/);
+  assert.doesNotMatch(content.innerHTML, /Hidden field/);
+});
+
+test("inspector rejects a missing formula projection dependency", async () => {
+  const { createInspectorFeature } = await import("../features/inspector/index.js");
+  assert.throws(
+    () => createInspectorFeature({ domain: { evaluateFields() {} } }),
+    /projectNodeFields must be a function/
+  );
 });
 
 test("analysis render writes all eight baseline metrics and time structure", async () => {
