@@ -363,6 +363,9 @@ export function validateProject(value) {
     for (const field of ["vsm", "machine", "labor", "propertyValues"]) {
       if (!isPlainObject(node[field])) throw new Error(`${path}.${field} must be an object`);
     }
+    for (const field of ["createdAt", "updatedAt"]) {
+      requireNonEmptyString(node[field], `${path}.${field}`);
+    }
     for (const field of ["qualityControls", "materials"]) {
       if (!Array.isArray(node[field])) throw new Error(`${path}.${field} must be an array`);
     }
@@ -704,6 +707,9 @@ function validateTransportation(value, edgePath) {
 function validateRework(value, edgePath) {
   const path = `${edgePath}.rework`;
   if (!isPlainObject(value)) throw new Error(`${path} must be an object`);
+  for (const field of ["reason", "condition"]) {
+    requireNonEmptyString(value[field], `${path}.${field}`);
+  }
   if (!Number.isFinite(value.maxAttempts) || value.maxAttempts <= 0) {
     throw new Error(`${path}.maxAttempts must be a positive finite number`);
   }

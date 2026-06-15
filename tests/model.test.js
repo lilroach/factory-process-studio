@@ -634,6 +634,12 @@ test("validates built-in values from canonical node paths", () => {
   let project = createProject({ name: "系統欄位值" });
   project = addNode(project, project.graphs[0].id, { id: "node-1" });
 
+  for (const field of ["createdAt", "updatedAt"]) {
+    const missing = structuredClone(project);
+    delete missing.nodes[0][field];
+    assert.throws(() => validateProject(missing), new RegExp(`nodes\\[0\\]\\.${field}`, "i"));
+  }
+
   for (const value of ["12", Number.POSITIVE_INFINITY]) {
     const invalid = structuredClone(project);
     invalid.nodes[0].vsm.cycleTime = value;
@@ -689,8 +695,24 @@ test("validates edge type transportation and rework records", () => {
 
   const invalidRework = structuredClone(project);
   invalidRework.edges[0].type = "rework";
-  invalidRework.edges[0].rework = { maxAttempts: 0 };
+  invalidRework.edges[0].rework = {
+    reason: "瑕疵",
+    condition: "defectRate > 1",
+    maxAttempts: 0
+  };
   assert.throws(() => validateProject(invalidRework), /edges\[0\]\.rework\.maxAttempts/i);
+
+  for (const field of ["reason", "condition"]) {
+    const missing = structuredClone(project);
+    missing.edges[0].type = "rework";
+    missing.edges[0].rework = {
+      reason: "瑕疵",
+      condition: "defectRate > 1",
+      maxAttempts: 2,
+      [field]: ""
+    };
+    assert.throws(() => validateProject(missing), new RegExp(`edges\\[0\\]\\.rework\\.${field}`, "i"));
+  }
 });
 
 test("deserialization reports malformed structured records through validation", () => {

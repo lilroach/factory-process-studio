@@ -11,10 +11,11 @@ import {
   removeNodes,
   serializeProject,
   updateEdge,
-  updateNode
+  updateNode,
+  validateProject
 } from "./core/model.js";
 import { deleteProject, getProject, listProjects, saveProject } from "./core/storage.js";
-import { addPropertyDefinition } from "./core/properties.js";
+import { addPropertyDefinition, normalizePropertyValue } from "./core/properties.js";
 import { buildTableRows } from "./core/table.js";
 import { arrowHeadPoints, connectPortCenters, screenRectCenterToWorld } from "./core/geometry.js";
 
@@ -1179,9 +1180,7 @@ function customFieldEditor(node) {
             : node.propertyValues[definition.id];
         return `
           <label style="margin-top:10px">${escapeHtml(definition.label || definition.key)}
-            <input data-property-definition-id="${escapeAttribute(definition.id)}" value="${escapeAttribute(value ?? "")}" ${
-              definition.type === "formula" ? "readonly" : ""
-            }>
+            ${renderPropertyControl(definition, value, state.project)}
             ${error ? `<small style="color:var(--danger)">${escapeHtml(error)}</small>` : ""}
             ${
               definition.formula
@@ -1200,11 +1199,23 @@ function handleInspectorInput(event) {
   const edge = selectedEdge();
   if (!node && !edge) return;
   const input = event.target;
-  if (input.dataset.propertyDefinitionId && node) {
+  if (input.dataset.propertyId && node) {
+    const definition = state.project.propertyDefinitions.find(
+      (item) => item.id === input.dataset.propertyId && !item.system
+    );
+    if (!definition) return;
+    const raw = readPropertyControlValue(input, definition);
+    let normalized;
+    try {
+      normalized = normalizePropertyValue(definition, raw);
+    } catch (error) {
+      toast(`欄位值無效：${error.message}`, "error");
+      return;
+    }
     updateSelectedNodeDebounced({
       propertyValues: {
         ...node.propertyValues,
-        [input.dataset.propertyDefinitionId]: parseInput(input)
+        [definition.id]: normalized
       }
     });
     return;
@@ -1590,6 +1601,7 @@ function markChanged() {
 async function persistNow() {
   if (!state.project) return;
   try {
+    validateProject(state.project);
     await saveProject(state.project);
     state.dirty = false;
     elements["save-status"].textContent = "已保存";
@@ -1822,6 +1834,71 @@ function customDefinitions(project) {
       ...definition,
       label: definition.name || definition.key
     }));
+}
+
+function renderPropertyControl(definition, value, project) {
+  const id = escapeAttribute(definition.id);
+  const data = `data-property-id="${id}"`;
+  if (definition.type === "number") {
+    return `<input ${data} type="number" value="${escapeAttribute(value ?? "")}">`;
+  }
+  if (definition.type === "checkbox") {
+    return `<input ${data} type="checkbox" ${value ? "checked" : ""}>`;
+  }
+  if (definition.type === "multi-select") {
+    const selected = new Set(Array.isArray(value) ? value : []);
+    return `<select ${data} multiple>${renderPropertyOptions(definition.config?.options || [], selected)}</select>`;
+  }
+  if (definition.type === "select") {
+    return `<select ${data}><option value=""></option>${renderPropertyOptions(
+      definition.config?.options || [],
+      new Set(value ? [value] : [])
+    )}</select>`;
+  }
+  if (definition.type === "person") {
+    const options = project.people.map((person) => ({
+      id: person.id,
+      name: person.name
+    }));
+    return `<select ${data}><option value=""></option>${renderPropertyOptions(
+      options,
+      new Set(value ? [value] : [])
+    )}</select>`;
+  }
+  if (definition.type === "date") {
+    return `<input ${data} type="date" value="${escapeAttribute(value ?? "")}">`;
+  }
+  if (definition.type === "url") {
+    return `<input ${data} type="url" value="${escapeAttribute(value ?? "")}">`;
+  }
+  if (definition.type === "attachment") {
+    return `<input value="附件功能待啟用" readonly aria-label="附件功能待啟用">`;
+  }
+  if (["formula", "createdTime", "modifiedTime"].includes(definition.type)) {
+    return `<input value="${escapeAttribute(value ?? "")}" readonly>`;
+  }
+  if (definition.type === "text") {
+    return `<textarea ${data}>${escapeHtml(value ?? "")}</textarea>`;
+  }
+  return `<input ${data} value="${escapeAttribute(value ?? "")}">`;
+}
+
+function renderPropertyOptions(options, selected) {
+  return options
+    .map(
+      (option) =>
+        `<option value="${escapeAttribute(option.id)}" ${
+          selected.has(option.id) ? "selected" : ""
+        }>${escapeHtml(option.name)}</option>`
+    )
+    .join("");
+}
+
+function readPropertyControlValue(input, definition) {
+  if (input.type === "checkbox") return input.checked;
+  if (input.multiple) return [...input.selectedOptions].map((option) => option.value);
+  if (definition.type === "number") return input.value === "" ? null : input.value;
+  return input.value;
 }
 
 function calculateLevels(nodes, edges) {
