@@ -124,6 +124,30 @@ test("rejects reserved object keys and unregistered system definitions", () => {
   );
 });
 
+test("reserves created and modified timestamps for built-in system definitions", () => {
+  for (const type of ["createdTime", "modifiedTime"]) {
+    const input = {
+      id: `property-${type}`,
+      key: `${type}Custom`,
+      name: `Custom ${type}`,
+      type
+    };
+    assert.throws(() => createPropertyDefinition(input), /system|timestamp/i);
+    assert.throws(
+      () => addPropertyDefinition({ propertyDefinitions: [], nodes: [] }, input),
+      /system|timestamp/i
+    );
+  }
+
+  const builtInTimestamps = createBuiltInPropertyDefinitions().filter((item) =>
+    ["createdTime", "modifiedTime"].includes(item.type)
+  );
+  assert.equal(builtInTimestamps.length, 2);
+  for (const timestamp of builtInTimestamps) {
+    assert.equal(validatePropertyDefinition(timestamp), true);
+  }
+});
+
 test("normalizes and validates all writable property types", () => {
   const cases = [
     {
@@ -254,6 +278,10 @@ test("uses stable select IDs and rejects duplicate option IDs", () => {
 test("rejects malformed type configuration with domain errors", () => {
   const invalidDefinitions = [
     () => definition("text", { config: [] }),
+    () => definition("text", { config: null }),
+    () => definition("text", { config: "" }),
+    () => definition("text", { config: 0 }),
+    () => definition("text", { config: false }),
     () => definition("select", { config: { options: {} } }),
     () => definition("select", { config: { options: [{ id: "", name: "Missing ID" }] } }),
     () => definition("select", { config: { options: [{ id: "valid", name: 42 }] } }),
@@ -542,6 +570,25 @@ test("conversion includes defaults and avoids lossy empty-number conversion", ()
   assert.equal(emptyPreview.compatible, false);
   assert.deepEqual(emptyPreview.incompatibleNodeIds, ["empty", "whitespace"]);
   assert.deepEqual(emptyPreview.convertedProject, emptyProject);
+});
+
+test("custom properties cannot convert into system timestamp types", () => {
+  const custom = definition("text");
+  const project = {
+    propertyDefinitions: [custom],
+    nodes: [{ id: "a", propertyValues: { [CUSTOM_ID]: "2026-06-15T00:00:00.000Z" } }]
+  };
+
+  for (const type of ["createdTime", "modifiedTime"]) {
+    assert.throws(
+      () => previewPropertyTypeConversion(project, CUSTOM_ID, type),
+      /system|timestamp/i
+    );
+    assert.throws(
+      () => convertPropertyType(project, CUSTOM_ID, type),
+      /system|timestamp/i
+    );
+  }
 });
 
 test("soft deactivate and restore preserve node values", () => {

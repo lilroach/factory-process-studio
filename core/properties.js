@@ -14,6 +14,7 @@ export const PROPERTY_TYPES = [
 ];
 
 const READ_ONLY_TYPES = new Set(["formula", "createdTime", "modifiedTime"]);
+const SYSTEM_TIMESTAMP_TYPES = new Set(["createdTime", "modifiedTime"]);
 const FORMULA_SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const TYPE_CONFIG_KEYS = {
@@ -128,7 +129,7 @@ export function createPropertyDefinition(input = {}) {
       ...(input.display || {})
     },
     order: Number.isFinite(input.order) ? input.order : 0,
-    config: structuredClone(input.config || {}),
+    config: structuredClone(input.config === undefined ? {} : input.config),
     ...(input.path ? { path: input.path } : {}),
     ...(input.formula !== undefined ? { formula: String(input.formula) } : {})
   };
@@ -157,6 +158,9 @@ export function validatePropertyDefinition(definition, definitions = []) {
   }
   if (!PROPERTY_TYPES.includes(definition.type)) {
     throw new Error(`Unsupported property type: ${definition.type}`);
+  }
+  if (!definition.system && SYSTEM_TIMESTAMP_TYPES.has(definition.type)) {
+    throw new Error(`${definition.type} is reserved for built-in system timestamp properties`);
   }
   if (!definition.name) throw new Error("Property name is required");
   if (definition.system) validateSystemDefinition(definition);
@@ -335,6 +339,9 @@ export function previewPropertyTypeConversion(project, definitionId, nextType) {
   if (!PROPERTY_TYPES.includes(nextType)) throw new Error(`Unsupported property type: ${nextType}`);
   const definition = project.propertyDefinitions?.find((item) => item.id === definitionId);
   if (!definition) throw new Error("Property definition not found");
+  if (!definition.system && SYSTEM_TIMESTAMP_TYPES.has(nextType)) {
+    throw new Error(`${nextType} is reserved for built-in system timestamp properties`);
+  }
   if (definition.system && definition.type !== nextType) {
     throw new Error("System property type cannot be changed");
   }
