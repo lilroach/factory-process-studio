@@ -296,6 +296,14 @@ export function validateProject(value) {
     requireNonEmptyString(person.name, `${path}.name`);
     requireUniqueId(peopleIds, person.id, `${path}.id`);
   }
+  for (const [index, definition] of definitions.entries()) {
+    if (definition.type !== "person") continue;
+    validatePersonReference(
+      definition.defaultValue,
+      peopleIds,
+      `propertyDefinitions[${index}].defaultValue (${definition.id})`
+    );
+  }
 
   const graphIds = new Set();
   const graphsById = new Map();
@@ -368,9 +376,17 @@ export function validateProject(value) {
         throw new Error(`${path}.propertyValues.${definitionId}: ${error.message}`);
       }
       const personId = node.propertyValues[definitionId];
-      if (definition.type === "person" && personId !== null && personId !== undefined && !peopleIds.has(personId)) {
-        throw new Error(`${path}.propertyValues.${definitionId} references missing person: ${personId}`);
+      if (definition.type === "person") {
+        validatePersonReference(personId, peopleIds, `${path}.propertyValues.${definitionId}`);
       }
+    }
+    for (const definition of definitions) {
+      if (!definition.system || definition.type !== "person") continue;
+      validatePersonReference(
+        getPathValue(node, definition.path),
+        peopleIds,
+        `${path}.${definition.path} (${definition.id})`
+      );
     }
     if (node.subflowId !== null && node.subflowId !== undefined) {
       requireNonEmptyString(node.subflowId, `${path}.subflowId`);
@@ -447,6 +463,7 @@ function migrateLegacyProject(project) {
   project.schemaVersion = SCHEMA_VERSION;
   project.propertyDefinitions = definitions;
   project.people = Array.isArray(project.people) ? project.people : [];
+  migrateLegacyLaborOwners(project);
   if (Array.isArray(project.nodes)) {
     project.nodes = project.nodes.map((node) => {
       if (!isPlainObject(node)) return node;
@@ -514,12 +531,7 @@ function isSafeCustomPropertyId(id) {
 }
 
 function stableToken(value) {
-  let hash = 2166136261;
-  for (const character of String(value)) {
-    hash ^= character.codePointAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `property-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+  return `property-${stableHash(value)}`;
 }
 
 function normalizeQualityControl(value = {}, fallbackId) {
@@ -629,4 +641,66 @@ function isValidCalendarDate(value) {
     date.getUTCMonth() === month - 1 &&
     date.getUTCDate() === day
   );
+}
+
+function validatePersonReference(value, peopleIds, path) {
+  if (value === null || value === undefined || value === "") return;
+  if (typeof value !== "string" || !peopleIds.has(value)) {
+    throw new Error(`${path} references missing person: ${value}`);
+  }
+}
+
+function getPathValue(object, path) {
+  return String(path)
+    .split(".")
+    .reduce((value, key) => value?.[key], object);
+}
+
+function migrateLegacyLaborOwners(project) {
+  if (!Array.isArray(project.nodes)) return;
+  const peopleById = new Map();
+  const peopleByName = new Map();
+  const usedIds = new Set();
+  for (const person of project.people) {
+    if (!isPlainObject(person) || typeof person.id !== "string") continue;
+    peopleById.set(person.id, person);
+    usedIds.add(person.id);
+    const normalizedName = normalizeLegacyPersonName(person.name);
+    if (normalizedName && !peopleByName.has(normalizedName)) {
+      peopleByName.set(normalizedName, person);
+    }
+  }
+
+  for (const node of project.nodes) {
+    const owner = node?.labor?.owner;
+    if (typeof owner !== "string" || !owner.trim()) continue;
+    if (peopleById.has(owner)) continue;
+    const normalizedName = normalizeLegacyPersonName(owner);
+    let person = peopleByName.get(normalizedName);
+    if (!person) {
+      const baseId = `legacy-person-${stableHash(normalizedName)}`;
+      let id = baseId;
+      let suffix = 2;
+      while (usedIds.has(id)) id = `${baseId}-${suffix++}`;
+      person = { id, name: owner.trim(), role: "owner", active: true };
+      project.people.push(person);
+      peopleById.set(id, person);
+      peopleByName.set(normalizedName, person);
+      usedIds.add(id);
+    }
+    node.labor.owner = person.id;
+  }
+}
+
+function normalizeLegacyPersonName(value) {
+  return typeof value === "string" ? value.trim().normalize("NFKC") : "";
+}
+
+function stableHash(value) {
+  let hash = 2166136261;
+  for (const character of String(value)) {
+    hash ^= character.codePointAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }

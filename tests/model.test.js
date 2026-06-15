@@ -592,6 +592,72 @@ test("validates person property references while allowing inactive people", () =
   );
 });
 
+test("validates person defaults and structured system person values", () => {
+  let valid = createProject({ name: "人員預設值" });
+  valid.people = [{ id: "person-1", name: "王小明", active: false }];
+  valid = addPropertyDefinition(valid, {
+    id: "property-default-owner",
+    key: "defaultOwner",
+    name: "Default owner",
+    type: "person",
+    defaultValue: "person-1"
+  });
+  valid = addNode(valid, valid.graphs[0].id, {
+    id: "node-1",
+    labor: { owner: "person-1" }
+  });
+  assert.equal(validateProject(valid), true);
+
+  const danglingDefault = structuredClone(valid);
+  danglingDefault.propertyDefinitions.find((item) => item.id === "property-default-owner").defaultValue =
+    "person-missing";
+  assert.throws(
+    () => validateProject(danglingDefault),
+    /propertyDefinitions.*property-default-owner.*person-missing/i
+  );
+
+  const danglingSystem = structuredClone(valid);
+  danglingSystem.nodes[0].labor.owner = "person-missing";
+  assert.throws(
+    () => validateProject(danglingSystem),
+    /nodes\[0\].*system:labor\.owner.*person-missing/i
+  );
+
+  for (const empty of ["", null, undefined]) {
+    const emptyOwner = structuredClone(valid);
+    emptyOwner.nodes[0].labor.owner = empty;
+    assert.equal(validateProject(emptyOwner), true);
+  }
+});
+
+test("migrates legacy labor owner names into deterministic project people", () => {
+  const legacy = createLegacyProjectFixture();
+  legacy.people = [{ id: "existing-person", name: "既有人員", active: false }];
+  legacy.nodes[0].labor.owner = " 王小明 ";
+  legacy.nodes[1].labor.owner = "王小明";
+  legacy.nodes.push({
+    ...structuredClone(legacy.nodes[1]),
+    id: "legacy-node-3",
+    name: "既有人員節點",
+    labor: { owner: "existing-person" }
+  });
+
+  const first = migrateProject(legacy);
+  const second = migrateProject(legacy);
+  const migratedPerson = first.people.find((person) => person.name === "王小明");
+
+  assert.ok(migratedPerson);
+  assert.match(migratedPerson.id, /^legacy-person-[a-f0-9]{8}$/);
+  assert.equal(migratedPerson.role, "owner");
+  assert.equal(migratedPerson.active, true);
+  assert.equal(first.nodes[0].labor.owner, migratedPerson.id);
+  assert.equal(first.nodes[1].labor.owner, migratedPerson.id);
+  assert.equal(first.nodes[2].labor.owner, "existing-person");
+  assert.equal(first.people.filter((person) => person.name === "王小明").length, 1);
+  assert.deepEqual(second, first);
+  assert.equal(validateProject(first), true);
+});
+
 test("migrated system definitions cannot be removed or change type", () => {
   const project = migrateProject(createLegacyProjectFixture());
   const cycleTime = project.propertyDefinitions.find((item) => item.id === "system:vsm.cycleTime");
