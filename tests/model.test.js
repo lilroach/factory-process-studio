@@ -14,6 +14,7 @@ import {
   validateProject
 } from "../core/model.js";
 import {
+  addPropertyDefinition,
   deactivateProperty,
   updatePropertyDefinition
 } from "../core/properties.js";
@@ -370,6 +371,73 @@ test("validates graph and node structure with locatable field errors", () => {
   }
 });
 
+test("validates main and subflow graph relationship integrity", () => {
+  let valid = createProject({ name: "子流程關係" });
+  valid = addNode(valid, valid.graphs[0].id, { id: "parent-node", name: "母工序" });
+  valid = createSubflow(valid, "parent-node");
+  assert.equal(validateProject(valid), true);
+
+  const subflowId = valid.nodes[0].subflowId;
+  const invalidCases = [
+    [
+      "mainGraphId points to subflow",
+      (project) => {
+        project.project.mainGraphId = subflowId;
+      },
+      /project\.mainGraphId.*main/i
+    ],
+    [
+      "duplicate main graph",
+      (project) => {
+        const graph = project.graphs.find((item) => item.id === subflowId);
+        graph.kind = "main";
+        graph.parentNodeId = null;
+      },
+      /graphs.*exactly one main/i
+    ],
+    [
+      "main graph parent",
+      (project) => {
+        project.graphs.find((graph) => graph.kind === "main").parentNodeId = "parent-node";
+      },
+      /parentNodeId.*main/i
+    ],
+    [
+      "dangling subflow parent",
+      (project) => {
+        project.graphs.find((graph) => graph.id === subflowId).parentNodeId = "missing-node";
+      },
+      /parentNodeId.*missing-node/i
+    ],
+    [
+      "node subflow mismatch",
+      (project) => {
+        project.nodes[0].subflowId = "missing-subflow";
+      },
+      /subflowId|missing-subflow/i
+    ],
+    [
+      "graph parent mismatch",
+      (project) => {
+        project.graphs.find((graph) => graph.id === subflowId).parentNodeId = "other-parent";
+        project.nodes.push({
+          ...structuredClone(project.nodes[0]),
+          id: "other-parent",
+          name: "其他母工序",
+          subflowId: null
+        });
+      },
+      /parentNodeId|subflowId/i
+    ]
+  ];
+
+  for (const [label, mutate, pattern] of invalidCases) {
+    const invalid = structuredClone(valid);
+    mutate(invalid);
+    assert.throws(() => validateProject(invalid), pattern, label);
+  }
+});
+
 test("rejects malformed nodes and dangling node graph references", () => {
   let project = createProject({ name: "節點結構" });
   project = addNode(project, project.graphs[0].id, { id: "node-1" });
@@ -487,6 +555,41 @@ test("rejects dangling edge references and unknown custom property values", () =
   const unknownProperty = structuredClone(project);
   unknownProperty.nodes[0].propertyValues["property-missing"] = "lost";
   assert.throws(() => validateProject(unknownProperty), /nodes\[0\]\.propertyValues.*property-missing/i);
+});
+
+test("allows only custom property IDs in node propertyValues", () => {
+  let project = createProject({ name: "系統值儲存" });
+  project = addNode(project, project.graphs[0].id, { id: "node-1" });
+  project.nodes[0].propertyValues["system:vsm.cycleTime"] = 12;
+
+  assert.throws(
+    () => validateProject(project),
+    /nodes\[0\]\.propertyValues.*system:vsm\.cycleTime|system/i
+  );
+});
+
+test("validates person property references while allowing inactive people", () => {
+  let valid = createProject({ name: "人員屬性" });
+  valid.people = [{ id: "person-1", name: "王小明", active: false }];
+  valid = addPropertyDefinition(valid, {
+    id: "property-person-owner",
+    key: "processOwner",
+    name: "Process owner",
+    type: "person"
+  });
+  valid = addNode(valid, valid.graphs[0].id, {
+    id: "node-1",
+    propertyValues: { "property-person-owner": "person-1" }
+  });
+
+  assert.equal(validateProject(valid), true);
+
+  const dangling = structuredClone(valid);
+  dangling.nodes[0].propertyValues["property-person-owner"] = "person-missing";
+  assert.throws(
+    () => validateProject(dangling),
+    /nodes\[0\]\.propertyValues.*property-person-owner.*person-missing/i
+  );
 });
 
 test("migrated system definitions cannot be removed or change type", () => {

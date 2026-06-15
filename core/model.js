@@ -1,7 +1,8 @@
 import {
   createBuiltInPropertyDefinitions,
   createPropertyDefinition,
-  validatePropertyDefinition
+  validatePropertyDefinition,
+  validatePropertyValue
 } from "./properties.js";
 
 export const SCHEMA_VERSION = 2;
@@ -287,7 +288,18 @@ export function validateProject(value) {
     }
   }
 
+  const peopleIds = new Set();
+  for (const [index, person] of value.people.entries()) {
+    const path = `people[${index}]`;
+    if (!isPlainObject(person)) throw new Error(`${path} must be an object`);
+    requireNonEmptyString(person.id, `${path}.id`);
+    requireNonEmptyString(person.name, `${path}.name`);
+    requireUniqueId(peopleIds, person.id, `${path}.id`);
+  }
+
   const graphIds = new Set();
+  const graphsById = new Map();
+  let mainGraphCount = 0;
   for (const [index, graph] of value.graphs.entries()) {
     const path = `graphs[${index}]`;
     if (!isPlainObject(graph)) throw new Error(`${path} must be an object`);
@@ -296,10 +308,22 @@ export function validateProject(value) {
     if (!["main", "subflow"].includes(graph.kind)) {
       throw new Error(`${path}.kind must be main or subflow`);
     }
+    if (graph.kind === "main") {
+      mainGraphCount += 1;
+      if (graph.parentNodeId !== null) throw new Error(`${path}.parentNodeId must be null for main graph`);
+    } else {
+      requireNonEmptyString(graph.parentNodeId, `${path}.parentNodeId`);
+    }
     requireUniqueId(graphIds, graph.id, `${path}.id`);
+    graphsById.set(graph.id, graph);
   }
-  if (!graphIds.has(value.project.mainGraphId)) {
+  if (mainGraphCount !== 1) throw new Error("graphs must contain exactly one main graph");
+  const mainGraph = graphsById.get(value.project.mainGraphId);
+  if (!mainGraph) {
     throw new Error(`project.mainGraphId references missing graph: ${value.project.mainGraphId}`);
+  }
+  if (mainGraph.kind !== "main") {
+    throw new Error(`project.mainGraphId must reference the main graph: ${value.project.mainGraphId}`);
   }
 
   const nodeIds = new Set();
@@ -331,12 +355,50 @@ export function validateProject(value) {
       }
     }
     for (const definitionId of Object.keys(node.propertyValues)) {
-      if (!definitionsById.has(definitionId)) {
+      const definition = definitionsById.get(definitionId);
+      if (!definition) {
         throw new Error(`${path}.propertyValues references unknown definition: ${definitionId}`);
       }
+      if (definition.system) {
+        throw new Error(`${path}.propertyValues cannot store system definition: ${definitionId}`);
+      }
+      try {
+        validatePropertyValue(definition, node.propertyValues[definitionId]);
+      } catch (error) {
+        throw new Error(`${path}.propertyValues.${definitionId}: ${error.message}`);
+      }
+      const personId = node.propertyValues[definitionId];
+      if (definition.type === "person" && personId !== null && personId !== undefined && !peopleIds.has(personId)) {
+        throw new Error(`${path}.propertyValues.${definitionId} references missing person: ${personId}`);
+      }
+    }
+    if (node.subflowId !== null && node.subflowId !== undefined) {
+      requireNonEmptyString(node.subflowId, `${path}.subflowId`);
     }
     requireUniqueId(nodeIds, node.id, `${path}.id`);
     nodesById.set(node.id, node);
+  }
+
+  for (const [index, graph] of value.graphs.entries()) {
+    if (graph.kind !== "subflow") continue;
+    const path = `graphs[${index}]`;
+    const parentNode = nodesById.get(graph.parentNodeId);
+    if (!parentNode) {
+      throw new Error(`${path}.parentNodeId references missing node: ${graph.parentNodeId}`);
+    }
+    if (parentNode.subflowId !== graph.id) {
+      throw new Error(`${path}.parentNodeId node subflowId must reference graph: ${graph.id}`);
+    }
+  }
+  for (const [index, node] of value.nodes.entries()) {
+    if (node.subflowId === null || node.subflowId === undefined) continue;
+    const graph = graphsById.get(node.subflowId);
+    if (!graph || graph.kind !== "subflow") {
+      throw new Error(`nodes[${index}].subflowId references missing subflow graph: ${node.subflowId}`);
+    }
+    if (graph.parentNodeId !== node.id) {
+      throw new Error(`nodes[${index}].subflowId graph parentNodeId must reference node: ${node.id}`);
+    }
   }
 
   const edgeIds = new Set();
@@ -359,14 +421,6 @@ export function validateProject(value) {
     requireUniqueId(edgeIds, edge.id, `${path}.id`);
   }
 
-  const peopleIds = new Set();
-  for (const [index, person] of value.people.entries()) {
-    const path = `people[${index}]`;
-    if (!isPlainObject(person)) throw new Error(`${path} must be an object`);
-    requireNonEmptyString(person.id, `${path}.id`);
-    requireNonEmptyString(person.name, `${path}.name`);
-    requireUniqueId(peopleIds, person.id, `${path}.id`);
-  }
   return true;
 }
 
