@@ -71,7 +71,8 @@ export function createEditorStore({
       ...createInitialState(),
       projects: clone(state.projects),
       project: nextProject,
-      currentGraphId: nextProject?.project?.mainGraphId ?? null
+      currentGraphId: nextProject?.project?.mainGraphId ?? null,
+      saveSession: projectEpoch
     };
     notify();
   }
@@ -81,7 +82,8 @@ export function createEditorStore({
     projectEpoch += 1;
     state = {
       ...createInitialState(),
-      projects: clone(state.projects)
+      projects: clone(state.projects),
+      saveSession: projectEpoch
     };
     notify();
   }
@@ -201,8 +203,13 @@ export function createEditorStore({
     }
   }
 
-  function markSaved(projectId, revision) {
-    if (!matchesCurrentProjectRevision(projectId, revision)) return false;
+  function markSaved(projectId, revision, saveSession) {
+    if (
+      !matchesCurrentProjectRevision(projectId, revision) ||
+      state.saveSession !== saveSession
+    ) {
+      return false;
+    }
     latestSaveAttempt += 1;
     cancelAutosave();
     state = { ...state, dirty: false, saveStatus: "saved" };
@@ -271,7 +278,8 @@ function createInitialState() {
     viewMode: "canvas",
     expandedTableNodes: new Set(),
     expandedDetails: new Map(),
-    revision: 0
+    revision: 0,
+    saveSession: 0
   };
 }
 

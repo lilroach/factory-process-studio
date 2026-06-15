@@ -574,20 +574,67 @@ test("open and close reset editor state and cancel pending autosave", () => {
   assert.equal(scheduler.callbacks.size, 0);
 });
 
-test("markSaved only accepts the matching project and revision", () => {
+test("markSaved requires the matching project, revision, and save session", () => {
   const store = createEditorStore({ saveProject: async () => {} });
+  assert.equal(store.getState().saveSession, 0);
   store.openProject(projectFixture());
   store.transact("rename", (draft) => {
     draft.project.name = "Changed";
   });
-  const { revision } = store.getState();
+  const { revision, saveSession } = store.getState();
 
-  assert.equal(store.markSaved("other-project", revision), false);
-  assert.equal(store.markSaved("project-1", revision - 1), false);
+  assert.equal(store.markSaved("other-project", revision, saveSession), false);
+  assert.equal(store.markSaved("project-1", revision - 1, saveSession), false);
+  assert.equal(store.markSaved("project-1", revision, saveSession - 1), false);
+  assert.equal(store.markSaved("project-1", revision), false);
   assert.equal(store.getState().dirty, true);
-  assert.equal(store.markSaved("project-1", revision), true);
+  assert.equal(store.markSaved("project-1", revision, saveSession), true);
   assert.equal(store.getState().dirty, false);
   assert.equal(store.getState().saveStatus, "saved");
+});
+
+test("an external save marker cannot cross reopened sessions with the same id and revision", () => {
+  const store = createEditorStore({ saveProject: async () => {} });
+  store.openProject(projectFixture("First session"));
+  store.transact("first edit", (draft) => {
+    draft.project.name = "First changed";
+  });
+  const oldSave = store.getState();
+  assert.equal(oldSave.revision, 1);
+
+  store.closeProject();
+  const closedSession = store.getState().saveSession;
+  store.openProject(projectFixture("Second session"));
+  store.transact("second edit", (draft) => {
+    draft.project.name = "Second changed";
+  });
+  const currentSave = store.getState();
+
+  assert.equal(currentSave.revision, oldSave.revision);
+  assert.ok(closedSession > oldSave.saveSession);
+  assert.ok(currentSave.saveSession > closedSession);
+  assert.equal(
+    store.markSaved("project-1", oldSave.revision, oldSave.saveSession),
+    false
+  );
+  assert.equal(store.markSaved("project-1", currentSave.revision), false);
+  assert.equal(store.getState().dirty, true);
+  assert.equal(
+    store.markSaved("project-1", currentSave.revision, currentSave.saveSession),
+    true
+  );
+});
+
+test("saveSession snapshots are scalar copies", () => {
+  const store = createEditorStore({ saveProject: async () => {} });
+  store.openProject(projectFixture());
+  const snapshot = store.getState();
+  const marker = snapshot.saveSession;
+
+  snapshot.saveSession = -1;
+
+  assert.equal(typeof marker, "number");
+  assert.equal(store.getState().saveSession, marker);
 });
 
 test("selectors are null-safe and select within the current graph", () => {
