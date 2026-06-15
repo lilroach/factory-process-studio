@@ -1,4 +1,5 @@
 import { analyzeGraph } from "./core/analysis.js";
+import { evaluateFields, isFieldVisible } from "./core/formula.js";
 import * as geometry from "./core/geometry.js";
 import * as model from "./core/model.js";
 import { validateProject } from "./core/model.js";
@@ -14,10 +15,12 @@ import { createTableFeature } from "./features/table/index.js";
 import { cacheElements } from "./ui/dom.js";
 import { createToast } from "./ui/toast.js";
 
-document.addEventListener("DOMContentLoaded", initialize);
-
-async function initialize() {
-  const elements = cacheElements();
+export async function initialize({
+  documentRef = globalThis.document,
+  windowRef = globalThis.window
+} = {}) {
+  if (!documentRef || !windowRef) throw new Error("Browser document and window are required");
+  const elements = cacheElements(undefined, documentRef);
   const repository = {
     listProjects: storage.listProjects,
     getProject: storage.getProject,
@@ -29,16 +32,51 @@ async function initialize() {
     validateProject
   });
   const toast = createToast(elements);
-  const shared = { store, elements, repository, model, geometry, toast };
+  const shared = {
+    store, elements, repository, model, geometry, toast,
+    document: documentRef, window: windowRef
+  };
+  const libraryFeature = createLibraryFeature(shared);
+  const canvasFeature = createCanvasFeature({
+    ...shared, domain: { evaluateFields, isFieldVisible }
+  });
+  const tableFeature = createTableFeature({ ...shared, domain: { buildTableRows } });
+  const inspectorFeature = createInspectorFeature({
+    ...shared,
+    domain: { addPropertyDefinition, evaluateFields, normalizePropertyValue }
+  });
+  const analysisFeature = createAnalysisFeature({
+    ...shared, domain: { analyzeGraph, evaluateFields }
+  });
   const features = [
-    createLibraryFeature(shared),
-    createCanvasFeature(shared),
-    createTableFeature({ ...shared, domain: { buildTableRows } }),
-    createInspectorFeature({ ...shared, domain: { addPropertyDefinition, normalizePropertyValue } }),
-    createAnalysisFeature({ ...shared, domain: { analyzeGraph } })
+    libraryFeature, canvasFeature, tableFeature, inspectorFeature, analysisFeature
   ];
+  let lastRenderKey = "";
+  let lastGraphId = null;
+  let lastSaveStatus = null;
 
   function renderAll(state) {
+    const graphChanged = Boolean(state.project) && state.currentGraphId !== lastGraphId;
+    const saveFailed = state.saveStatus === "error" && lastSaveStatus !== "error";
+    lastGraphId = state.currentGraphId;
+    lastSaveStatus = state.saveStatus;
+    const renderKey = JSON.stringify({
+      project: state.project,
+      projects: state.projects,
+      currentGraphId: state.currentGraphId,
+      selectedNodeIds: [...state.selectedNodeIds],
+      selectedEdgeId: state.selectedEdgeId,
+      edgeType: state.edgeType,
+      viewMode: state.viewMode,
+      expandedTableNodes: [...state.expandedTableNodes],
+      expandedDetails: [...state.expandedDetails],
+      historyLength: state.history.length,
+      futureLength: state.future.length,
+      dirty: state.dirty,
+      saveStatus: state.saveStatus
+    });
+    if (renderKey === lastRenderKey) return;
+    lastRenderKey = renderKey;
     const editing = Boolean(state.project);
     elements["library-view"].hidden = editing;
     elements["editor-view"].hidden = !editing;
@@ -51,23 +89,29 @@ async function initialize() {
       const canvasMode = state.viewMode === "canvas";
       elements["canvas-viewport"].hidden = !canvasMode;
       elements["table-view"].hidden = canvasMode;
-      document.querySelector(".canvas-panel")?.classList.toggle("table-mode", !canvasMode);
+      documentRef.querySelector(".canvas-panel")?.classList.toggle("table-mode", !canvasMode);
     }
     for (const feature of features) feature.render(state);
+    if (graphChanged) windowRef.queueMicrotask?.(() => canvasFeature.fitView());
+    if (saveFailed) toast("自動保存失敗", "error");
   }
 
   for (const feature of features) feature.bind();
   const unsubscribe = store.subscribe(renderAll);
-  window.addEventListener("beforeunload", (event) => {
+  windowRef.addEventListener("beforeunload", (event) => {
     if (!store.getState().dirty) return;
     event.preventDefault();
     event.returnValue = "";
   });
-  window.addEventListener("pagehide", () => {
+  windowRef.addEventListener("pagehide", () => {
     unsubscribe();
     for (const feature of features) feature.destroy();
   }, { once: true });
 
   renderAll(store.getState());
-  await features[0].refresh();
+  await libraryFeature.refresh();
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", () => initialize());
 }

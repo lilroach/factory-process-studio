@@ -52,7 +52,7 @@ test("edge reconnection validates before changing undo and redo history", async 
 
   assert.match(
     app,
-    /store\.transact\("重新連線",\s*\(draft\)\s*=>\s*\{[\s\S]*?return model\.reconnectEdge\(draft,[^;]+;/
+    /store\.transact\("重新連線",\s*\(draft\)\s*=>\s*model\.reconnectEdge\(draft,[^)]+\)\)/
   );
 });
 
@@ -93,8 +93,8 @@ test("custom property editor renders typed controls and normalizes typed values"
   assert.match(templates, /definition\.type\s*===\s*"attachment"[\s\S]*?附件功能待啟用/);
   assert.match(app, /input\.type\s*===\s*"checkbox"[\s\S]*?input\.checked/);
   assert.match(app, /input\.multiple[\s\S]*?selectedOptions/);
-  assert.match(app, /input\.type\s*===\s*"number"[\s\S]*?input\.value\s*===\s*""\s*\?\s*null/);
-  assert.match(app, /domain\.normalizePropertyValue\(definition,\s*raw\)/);
+  assert.match(app, /definition\?\.type\s*===\s*"number"[\s\S]*?input\.value\s*===\s*""\s*\?\s*null/);
+  assert.match(app, /domain\.normalizePropertyValue\(definition,\s*parseInput\(input,\s*definition\)\)/);
   assert.doesNotMatch(
     app,
     /\[input\.dataset\.propertyDefinitionId\]\s*:\s*parseInput\(input\)/
@@ -109,11 +109,11 @@ test("invalid custom property input is rejected before state updates", async () 
 
   assert.match(
     app,
-    /try\s*\{[\s\S]*?domain\.normalizePropertyValue\(definition,\s*raw\)[\s\S]*?\}\s*catch\s*\(error\)\s*\{[\s\S]*?toast\([^;]+;[\s\S]*?return;/
+    /try\s*\{[\s\S]*?domain\.normalizePropertyValue\(definition,\s*parseInput\(input,\s*definition\)\)[\s\S]*?\}\s*catch\s*\(error\)\s*\{[\s\S]*?toast\([^;]+;[\s\S]*?return;/
   );
   assert.match(
     app,
-    /domain\.normalizePropertyValue\(definition,\s*raw\)[\s\S]*?store\.transact/
+    /domain\.normalizePropertyValue\(definition,\s*parseInput\(input,\s*definition\)\)[\s\S]*?store\.transact/
   );
 });
 
@@ -141,19 +141,19 @@ test("imported identifiers are escaped before entering HTML and SVG attributes",
   assert.match(app, /data-node-id="\$\{escapeAttribute\(node\.id\)\}"/);
   assert.match(app, /data-edge-id="\$\{escapeAttribute\(edge\.id\)\}"/);
   assert.match(app, /data-warning-node="\$\{escapeAttribute\(item\.nodeId\s*\|\|\s*""\)\}"/);
-  assert.match(app, /data-property-id="\$\{id\}"/);
-  assert.match(app, /<option value="\$\{escapeAttribute\(key\)\}"/);
+  assert.match(app, /data-property-id="\$\{escapeAttribute\(definition\.id\)\}"/);
+  assert.match(app, /<option value="\$\{escapeAttribute\(option\.id\)\}"/);
   assert.match(app, /value="\$\{escapeAttribute\(key\)\}"/);
 });
 
-test("node status labels are escaped before entering HTML text", async () => {
+test("node status values are escaped before entering HTML attributes", async () => {
   const app = await readFile(
     new URL("../features/canvas/render.js", import.meta.url),
     "utf8"
   );
 
-  assert.match(app, /escapeHtml\(statusLabel\(node\.status\)\)/);
-  assert.doesNotMatch(app, /\$\{statusLabel\(node\.status\)\}/);
+  assert.match(app, /node-status \$\{escapeAttribute\(node\.status\)\}/);
+  assert.doesNotMatch(app, /node-status \$\{node\.status\}/);
 });
 
 test("external node IDs are never interpolated into CSS selectors", async () => {
@@ -162,13 +162,13 @@ test("external node IDs are never interpolated into CSS selectors", async () => 
     "utf8"
   );
 
-  assert.match(app, /function findNodeCard\(nodeId,\s*root\s*=\s*document\)/);
+  assert.match(app, /function findNodeCard\(nodeId,\s*elements\)/);
   assert.match(
     app,
-    /querySelectorAll\("\[data-node-id\]"\)[\s\S]*?card\.dataset\.nodeId\s*===\s*String\(nodeId\)/
+    /querySelectorAll\?\.\("\[data-node-id\]"\)[\s\S]*?card\.dataset\.nodeId\s*===\s*String\(nodeId\)/
   );
   assert.doesNotMatch(app, /querySelector\(`\[data-node-id="\$\{/);
 
-  const redrawBody = app.match(/function redrawEdgesFromDom\(state,\s*elements\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
-  assert.match(redrawBody, /findNodeCard\(node\.id,\s*elements\["node-layer"\]\)/);
+  const redrawBody = app.match(/function redrawEdgesFromDom\(state,\s*elements,\s*geometry\)\s*\{([\s\S]*?)\n\}/)?.[1] || "";
+  assert.match(redrawBody, /findNodeCard\(node\.id,\s*elements\)/);
 });

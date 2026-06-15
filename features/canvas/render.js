@@ -1,95 +1,148 @@
-import { evaluateFields } from "../../core/formula.js";
 import { currentEdges, currentGraph, currentNodes } from "../../editor/selectors.js";
 import {
-  edgeDisplayLabel, escapeAttribute, escapeHtml, formatNumber, statusLabel
+  displayValue, edgeDisplayLabel, escapeAttribute, escapeHtml, formatNumber
 } from "../../ui/format.js";
 
 export const FIELD_OPTIONS = [
-  ["cycleTime", "週期時間"], ["changeoverTime", "換線時間"], ["waitTime", "等待時間"],
-  ["wip", "在製品"], ["yieldRate", "良率"], ["effectiveCapacity", "有效產能"],
-  ["machine", "機台"], ["labor", "人力"], ["quality", "品質"], ["materials", "物料耗材"]
+  ["cycleTime","週期時間"],["changeoverTime","換線時間"],["waitTime","等待時間"],
+  ["wip","在製品"],["yieldRate","良率"],["effectiveCapacity","有效產能"],
+  ["machine","機台"],["labor","人力"],["quality","品質"],["materials","物料耗材"]
 ];
-const NODE_LABELS = {
-  process: ["P", "工序"], inspection: ["Q", "品質檢驗"], inventory: ["I", "庫存"],
-  supplier: ["S", "供應來源"], customer: ["C", "客戶需求"]
+export const NODE_LABELS = {
+  process:["P","工序"],inspection:["Q","品質檢驗"],inventory:["I","庫存"],
+  supplier:["S","供應來源"],customer:["C","客戶需求"]
 };
 
-export function renderNodeCard(node, selectedFields, project, selected = false) {
-  const [icon, typeLabel] = NODE_LABELS[node.type] || ["P", "工序"];
-  const values = evaluateFields(node, project.propertyDefinitions || []);
-  const metrics = {
-    cycleTime: `${formatNumber(node.vsm.cycleTime)} 分`,
-    changeoverTime: `${formatNumber(node.vsm.changeoverTime)} 分`,
-    waitTime: `${formatNumber(node.vsm.waitTime)} 分`,
-    wip: formatNumber(node.vsm.wip),
-    yieldRate: `${formatNumber(node.vsm.yieldRate)}%`,
-    effectiveCapacity: formatNumber(node.vsm.effectiveCapacity),
-    machine: node.machine.name || "—",
-    labor: `${formatNumber(node.labor.actual)}/${formatNumber(node.labor.required)}`,
-    quality: `${node.qualityControls?.length || 0} 項`,
-    materials: `${node.materials?.length || 0} 項`
-  };
-  return `<article class="node-card ${selected ? "selected" : ""}" data-node-id="${escapeAttribute(node.id)}"
-    style="transform:translate(${node.position.x}px,${node.position.y}px)">
-    <button class="port input" data-port="input" title="輸入"></button>
-    <div class="node-card-header"><span class="node-type-icon ${escapeAttribute(node.type)}">${icon}</span>
-      <div><strong>${escapeHtml(node.name)}</strong>
-      <span>${escapeHtml(node.code || typeLabel)}${node.department ? ` / ${escapeHtml(node.department)}` : ""}</span></div>
-      <span class="status-dot ${escapeAttribute(node.status)}" title="${escapeHtml(statusLabel(node.status))}"></span>
-    </div>
-    <div class="node-metrics">${selectedFields.map((key) => {
-      const label = FIELD_OPTIONS.find(([id]) => id === key)?.[1] || key;
-      const value = values[key] ?? metrics[key] ?? "—";
-      return `<div class="node-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`;
-    }).join("")}</div>
-    ${node.subflowId ? '<button class="subflow-button" data-open-subflow>開啟子流程 →</button>' : ""}
-    <button class="port output" data-port="output" title="輸出"></button></article>`;
+export function customDefinitions(project) {
+  return (project?.propertyDefinitions || []).filter((definition)=>!definition.system && definition.active !== false)
+    .map((definition)=>({...definition,label:definition.name || definition.key}));
+}
+export function flattenNodeFields(node,definitions) {
+  const rates=(node.qualityControls||[]).map((item)=>Number(item.defectRate||0));
+  return {...node.vsm,...Object.fromEntries(definitions.map((definition)=>[
+    definition.key,node.propertyValues[definition.id]
+  ])),machineCount:node.machine.count,machineUtilization:node.machine.utilization,
+  machineStopped:node.machine.status==="stopped",requiredLabor:node.labor.required,
+  actualLabor:node.labor.actual,defectRate:rates.length?Math.max(...rates):0,
+  qualityControlCount:(node.qualityControls||[]).length};
 }
 
-function nodeCenter(node) {
-  return { x: node.position.x + 120, y: node.position.y + 65 };
+export function renderNodeCard(node, selectedFields, state, domain = {}) {
+  const [mark,typeLabel]=NODE_LABELS[node.type] || NODE_LABELS.process;
+  const definitions=customDefinitions(state.project);
+  const computed=domain.evaluateFields?.(
+    flattenNodeFields(node,definitions),definitions,state.project.projectParameters
+  ) || {values:{},errors:{}};
+  const metrics=[],add=(key,label,value)=>{if(selectedFields.has(key))metrics.push([label,value]);};
+  add("cycleTime","週期時間",`${formatNumber(node.vsm.cycleTime)} 分`);
+  add("changeoverTime","換線時間",`${formatNumber(node.vsm.changeoverTime)} 分`);
+  add("waitTime","等待時間",`${formatNumber(node.vsm.waitTime)} 分`);
+  add("wip","在製品",`${formatNumber(node.vsm.wip)} 件`);
+  add("yieldRate","良率",`${formatNumber(node.vsm.yieldRate)}%`);
+  add("effectiveCapacity","有效產能",`${formatNumber(node.vsm.effectiveCapacity)} 件`);
+  add("machine","機台",node.machine.name || "未設定");
+  add("labor","人力",`${formatNumber(node.labor.actual)} / ${formatNumber(node.labor.required)}`);
+  add("quality","品質管制",`${node.qualityControls?.length || 0} 項`);
+  add("materials","物料",`${node.materials.length} 項`);
+  for(const definition of definitions){
+    if(!selectedFields.has(`custom:${definition.key}`))continue;
+    if(domain.isFieldVisible && !domain.isFieldVisible(definition,computed.values,state.project.projectParameters))continue;
+    metrics.push([definition.label,computed.errors[definition.key] || displayValue(computed.values[definition.key])]);
+  }
+  if(!metrics.length)metrics.push(["狀態",node.status==="active"?"運行中":"暫停"]);
+  return `<article class="node-card ${escapeAttribute(node.type)} ${state.selectedNodeIds.has(node.id)?"selected":""}"
+    data-node-id="${escapeAttribute(node.id)}" style="left:${node.position.x}px;top:${node.position.y}px">
+    <span class="port input" data-port="input" title="輸入"></span><header class="node-header">
+    <span class="node-type-mark">${mark}</span><span class="node-title"><strong>${escapeHtml(node.name)}</strong>
+    <span>${escapeHtml(node.code || typeLabel)}${node.department?` / ${escapeHtml(node.department)}`:""}</span></span>
+    <span class="node-status ${escapeAttribute(node.status)}"></span></header><div class="node-body">
+    ${metrics.slice(0,8).map(([label,value])=>`<div class="node-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join("")}</div>
+    <button class="node-subflow" data-action="${node.subflowId?"open-subflow":"create-subflow"}">${node.subflowId?"進入子流程 →":"＋ 建立子流程"}</button>
+    <span class="port output" data-port="output" title="輸出"></span></article>`;
 }
 
-function edgePath(start, end, rework = false) {
-  const bend = Math.max(70, Math.abs(end.x - start.x) * 0.45);
-  if (rework) return `M ${start.x} ${start.y} C ${start.x + bend} ${start.y + 100}, ${end.x - bend} ${end.y + 100}, ${end.x} ${end.y}`;
-  return `M ${start.x} ${start.y} C ${start.x + bend} ${start.y}, ${end.x - bend} ${end.y}, ${end.x} ${end.y}`;
+export function nodeHeight(state) {
+  const count=state.project.displayPreferences.fields || [];
+  return 62+Math.max(1,Math.ceil(Math.min(count.length,8)/2))*48+42;
 }
-
-export function renderEdge(edge, nodes, selected = false) {
-  const source = nodes.find((node) => node.id === edge.source);
-  const target = nodes.find((node) => node.id === edge.target);
-  if (!source || !target) return "";
-  const start = { x: source.position.x + 240, y: source.position.y + 65 };
-  const end = { x: target.position.x, y: target.position.y + 65 };
-  const mid = nodeCenter({ position: { x: (start.x + end.x) / 2 - 120, y: (start.y + end.y) / 2 - 65 } });
-  return `<g class="flow-edge ${escapeAttribute(edge.type)} ${selected ? "selected" : ""}" data-edge-id="${escapeAttribute(edge.id)}">
-    <path d="${edgePath(start, end, edge.type === "rework")}"></path>
-    <text class="edge-label" x="${mid.x}" y="${mid.y - 7}">${escapeHtml(edgeDisplayLabel(edge))}</text></g>`;
+export function edgePath(start,end,rework=false) {
+  if(rework || end.x<start.x){const lift=Math.max(90,Math.abs(end.y-start.y)/2+60);
+    return `M ${start.x} ${start.y} C ${start.x+80} ${start.y-lift}, ${end.x-80} ${end.y-lift}, ${end.x} ${end.y}`;}
+  const control=Math.max(80,(end.x-start.x)*.45);
+  return `M ${start.x} ${start.y} C ${start.x+control} ${start.y}, ${end.x-control} ${end.y}, ${end.x} ${end.y}`;
 }
-
-export function findNodeCard(nodeId, root = document) {
-  return [...root.querySelectorAll("[data-node-id]")]
-    .find((card) => card.dataset.nodeId === String(nodeId)) || null;
+export function fallbackPortCenter(node,portType,state) {
+  return {x:node.position.x+(portType==="output"?250:0),y:node.position.y+nodeHeight(state)/2};
 }
-
-export function redrawEdgesFromDom(state, elements) {
-  for (const node of currentNodes(state)) findNodeCard(node.id, elements["node-layer"]);
+export function findNodeCard(nodeId,elements) {
+  return [...(elements["node-layer"]?.querySelectorAll?.("[data-node-id]") || [])]
+    .find((card)=>card.dataset.nodeId===String(nodeId)) || null;
 }
-
-export function renderCanvas(state, elements) {
-  if (!state?.project || !elements["node-layer"]) return;
-  const graph = currentGraph(state);
-  const nodes = currentNodes(state);
-  const edges = currentEdges(state);
-  const fields = state.project.displayPreferences?.fields || [];
-  elements["graph-title"].textContent = graph?.name || "流程";
-  elements["node-layer"].innerHTML = nodes.map((node) =>
-    renderNodeCard(node, fields, state.project, state.selectedNodeIds.has(node.id))).join("");
-  elements["edge-paths"].innerHTML = edges.map((edge) =>
-    renderEdge(edge, nodes, state.selectedEdgeId === edge.id)).join("");
-  elements["canvas-world"].style.transform =
-    `translate(${state.viewport.x}px, ${state.viewport.y}px) scale(${state.viewport.zoom})`;
-  elements["zoom-label"].textContent = `${Math.round(state.viewport.zoom * 100)}%`;
-  redrawEdgesFromDom(state, elements);
+export function getPortCenter(nodeId,portType,state,elements,geometry) {
+  const card=findNodeCard(nodeId,elements),port=card?.querySelector?.(`.port.${portType}`);
+  if(!card || !port)return null;
+  const portRect=port.getBoundingClientRect(),worldRect=elements["canvas-world"].getBoundingClientRect();
+  return geometry.screenRectCenterToWorld({left:portRect.left,top:portRect.top,width:portRect.width,height:portRect.height},
+    {left:worldRect.left,top:worldRect.top},state.viewport.zoom);
+}
+function edgePoints(edge,state,elements,geometry) {
+  const source=state.project.nodes.find((node)=>node.id===edge.source);
+  const target=state.project.nodes.find((node)=>node.id===edge.target);
+  if(!source || !target)return null;
+  const sourcePort=getPortCenter(source.id,"output",state,elements,geometry)||fallbackPortCenter(source,"output",state);
+  const targetPort=getPortCenter(target.id,"input",state,elements,geometry)||fallbackPortCenter(target,"input",state);
+  return geometry.connectPortCenters(sourcePort,targetPort);
+}
+export function renderEdge(edge,state,elements,geometry) {
+  const points=edgePoints(edge,state,elements,geometry); if(!points)return "";
+  const midpoint={x:(points.start.x+points.end.x)/2,y:(points.start.y+points.end.y)/2};
+  return `<path class="flow-edge ${edge.type==="rework"?"rework":""} ${state.selectedEdgeId===edge.id?"selected":""}"
+    data-edge-id="${escapeAttribute(edge.id)}" d="${edgePath(points.start,points.end,edge.type==="rework")}"></path>
+    <text class="edge-label" x="${midpoint.x}" y="${midpoint.y-7}">${escapeHtml(edgeDisplayLabel(edge))}</text>`;
+}
+export function renderEdgeArrow(edge,state,elements,geometry) {
+  const points=edgePoints(edge,state,elements,geometry); if(!points)return "";
+  const arrow=`<polygon class="edge-arrowhead ${edge.type==="rework"?"rework":""} ${state.selectedEdgeId===edge.id?"selected":""}"
+    points="${geometry.arrowHeadPoints(points.start,points.end)}"></polygon>`;
+  if(state.selectedEdgeId!==edge.id)return arrow;
+  return `${arrow}<circle class="edge-handle source" data-edge-id="${escapeAttribute(edge.id)}" data-edge-endpoint="source"
+    cx="${points.start.x}" cy="${points.start.y}" r="10"></circle>
+    <circle class="edge-handle target" data-edge-id="${escapeAttribute(edge.id)}" data-edge-endpoint="target"
+    cx="${points.end.x}" cy="${points.end.y}" r="10"></circle>`;
+}
+export function applyViewport(state,elements) {
+  elements["canvas-world"].style.transform=`translate(${state.viewport.x}px, ${state.viewport.y}px) scale(${state.viewport.zoom})`;
+  elements["zoom-label"].textContent=`${Math.round(state.viewport.zoom*100)}%`;
+  const size=24*state.viewport.zoom;
+  elements["canvas-viewport"].style.backgroundSize=`${size}px ${size}px`;
+  elements["canvas-viewport"].style.backgroundPosition=`${state.viewport.x}px ${state.viewport.y}px`;
+}
+export function drawMinimap(state,elements) {
+  const canvas=elements.minimap,context=canvas?.getContext?.("2d"),nodes=currentNodes(state);
+  if(!context)return; context.clearRect(0,0,canvas.width,canvas.height);context.fillStyle="#080d17";context.fillRect(0,0,canvas.width,canvas.height);
+  if(!nodes.length)return;
+  const scale=Math.min((canvas.width-16)/Math.max(...nodes.map((node)=>node.position.x+250),1000),
+    (canvas.height-16)/Math.max(...nodes.map((node)=>node.position.y+180),600));
+  for(const edge of currentEdges(state)){const source=nodes.find((node)=>node.id===edge.source),target=nodes.find((node)=>node.id===edge.target);
+    if(!source||!target)continue;context.strokeStyle=edge.type==="rework"?"#fb7185":"#475569";context.beginPath();
+    context.moveTo(8+(source.position.x+125)*scale,8+(source.position.y+70)*scale);
+    context.lineTo(8+(target.position.x+125)*scale,8+(target.position.y+70)*scale);context.stroke();}
+  for(const node of nodes){context.fillStyle=state.selectedNodeIds.has(node.id)?"#34d399":"#334155";
+    context.fillRect(8+node.position.x*scale,8+node.position.y*scale,250*scale,110*scale);}
+}
+export function redrawEdgesFromDom(state,elements,geometry) {
+  const virtual=currentNodes(state).map((node)=>{const card=findNodeCard(node.id,elements);
+    return card?{...node,position:{x:parseFloat(card.style.left),y:parseFloat(card.style.top)}}:node;});
+  const next={...state,project:{...state.project,nodes:state.project.nodes.map((node)=>virtual.find((item)=>item.id===node.id)||node)}};
+  elements["edge-paths"].innerHTML=currentEdges(next).map((edge)=>renderEdge(edge,next,elements,geometry)).join("");
+  elements["edge-arrowheads"].innerHTML=currentEdges(next).map((edge)=>renderEdgeArrow(edge,next,elements,geometry)).join("");
+}
+export function renderCanvas(state,elements,geometry,domain={}) {
+  if(!state?.project || !elements["node-layer"])return;
+  elements["graph-title"].textContent=currentGraph(state)?.name || "流程";
+  const selected=new Set(state.project.displayPreferences.fields || []);
+  elements["node-layer"].innerHTML=currentNodes(state).map((node)=>renderNodeCard(node,selected,state,domain)).join("");
+  elements["edge-paths"].innerHTML=currentEdges(state).map((edge)=>renderEdge(edge,state,elements,geometry)).join("");
+  elements["edge-arrowheads"].innerHTML=currentEdges(state).map((edge)=>renderEdgeArrow(edge,state,elements,geometry)).join("");
+  applyViewport(state,elements);drawMinimap(state,elements);
 }

@@ -82,3 +82,267 @@ test("javascript checker recursively checks modules and ignores generated direct
   assert.match(checker, /\.od-skills/);
   assert.match(checker, /--check/);
 });
+
+test("app imports without browser globals and exports initialize", async () => {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  try {
+    delete globalThis.document;
+    delete globalThis.window;
+    const module = await import(`../app.js?node-import=${Date.now()}`);
+    assert.equal(typeof module.initialize, "function");
+  } finally {
+    if (previousDocument !== undefined) globalThis.document = previousDocument;
+    if (previousWindow !== undefined) globalThis.window = previousWindow;
+  }
+});
+
+test("table binding toggles child and detail expansion through ephemeral state", async () => {
+  const { createTableFeature } = await import("../features/table/index.js");
+  const body = fakeTarget();
+  const patches = [];
+  let state = {
+    project: { nodes: [] },
+    currentGraphId: "main",
+    selectedNodeIds: new Set(),
+    selectedEdgeId: null,
+    expandedTableNodes: new Set(),
+    expandedDetails: new Map()
+  };
+  const store = {
+    getState: () => structuredClone(state),
+    updateEphemeral(patch) {
+      patches.push(patch);
+      state = { ...state, ...patch };
+    }
+  };
+  const feature = createTableFeature({
+    store,
+    elements: { "process-table-body": body },
+    domain: { buildTableRows: () => [] },
+    document: { querySelectorAll: () => [] }
+  });
+  feature.bind();
+
+  body.emit("click", tableClick("node-1", "toggle-children"));
+  assert.deepEqual(patches.at(-1).expandedTableNodes, new Set(["node-1"]));
+  body.emit("click", tableClick("node-1", "toggle-quality"));
+  assert.deepEqual(patches.at(-1).expandedDetails, new Map([["node-1", "quality"]]));
+});
+
+test("inspector normalizes custom number input and commits through a transaction", async () => {
+  const { createInspectorFeature } = await import("../features/inspector/index.js");
+  const content = fakeTarget();
+  const calls = [];
+  const project = projectFixture();
+  project.propertyDefinitions.push({
+    id: "custom:number", key: "score", name: "Score", type: "number", system: false
+  });
+  project.nodes[0].propertyValues = {};
+  const store = {
+    getState: () => ({
+      project,
+      currentGraphId: "main",
+      selectedNodeIds: new Set(["node-1"]),
+      selectedEdgeId: null
+    }),
+    transact(label, mutator) {
+      calls.push({ label, result: mutator(project) });
+    }
+  };
+  const feature = createInspectorFeature({
+    store,
+    elements: {
+      "inspector-content": content,
+      "inspector-empty": {},
+    },
+    model: { updateNode: (_draft, id, changes) => ({ id, changes }) },
+    domain: {
+      normalizePropertyValue: (_definition, value) => Number(value),
+      addPropertyDefinition: () => {}
+    },
+    schedule: (callback) => { callback(); return 1; },
+    cancel: () => {}
+  });
+  feature.bind();
+  content.emit("input", {
+    target: {
+      type: "number",
+      value: "42",
+      multiple: false,
+      name: "",
+      dataset: { propertyId: "custom:number" }
+    }
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].result.changes.propertyValues["custom:number"], 42);
+});
+
+test("analysis render writes all eight baseline metrics and time structure", async () => {
+  const { createAnalysisFeature } = await import("../features/analysis/index.js");
+  const elements = Object.fromEntries([
+    "metric-strip", "warning-summary", "warning-list", "time-bar", "time-legend"
+  ].map((id) => [id, fakeTarget()]));
+  const state = {
+    project: projectFixture(),
+    currentGraphId: "main",
+    selectedNodeIds: new Set(),
+    selectedEdgeId: null
+  };
+  const feature = createAnalysisFeature({
+    store: { getState: () => state, updateEphemeral() {} },
+    elements,
+    domain: {
+      projectNodeFields: () => ({}),
+      evaluateFields: () => ({ errors: {} }),
+      analyzeGraph: () => ({
+        processingTime: 1, transportationTime: 2, waitingTime: 3, leadTime: 4,
+        wip: 5, effectiveCapacity: 6, yieldRate: 7,
+        bottleneck: { name: "B" }, warnings: [],
+        valueAddedRatio: 25, nonValueAddedRatio: 75
+      })
+    }
+  });
+  feature.render(state);
+  for (const label of ["加工時間", "運送時間", "等待時間", "總前置時間", "在製品", "有效產能", "整體良率", "瓶頸工序"]) {
+    assert.match(elements["metric-strip"].innerHTML, new RegExp(label));
+  }
+  assert.match(elements["time-legend"].innerHTML, /增值 25%/);
+  assert.match(elements["time-legend"].innerHTML, /非增值 75%/);
+});
+
+test("canvas reconnect validates inside store transaction mutator", async () => {
+  const { createCanvasInteractions } = await import("../features/canvas/interactions.js");
+  const draft = projectFixture();
+  let history = 0;
+  const interactions = createCanvasInteractions({
+    store: {
+      transact(_label, mutator) {
+        mutator(draft);
+        history++;
+      }
+    },
+    model: {
+      reconnectEdge() {
+        throw new Error("invalid reconnect");
+      }
+    }
+  });
+  assert.throws(() => interactions.reconnect("edge-1", "target", "node-2"), /invalid reconnect/);
+  assert.equal(history, 0);
+});
+
+test("library open loads repository project through store.openProject", async () => {
+  const { createLibraryFeature } = await import("../features/library/index.js");
+  const project = projectFixture();
+  let opened = null;
+  const feature = createLibraryFeature({
+    store: { openProject(value) { opened = value; } },
+    model: { deserializeProject: (text) => JSON.parse(text) },
+    repository: {
+      getProject: async () => structuredClone(project),
+      saveProject: async () => {}
+    }
+  });
+  await feature.open("project-1");
+  assert.equal(opened.project.id, "project-1");
+});
+
+test("inspector templates preserve every baseline node, material, quality, and edge field", async () => {
+  const text = await source("features/inspector/templates.js");
+  for (const name of [
+    "vsm.utilization", "vsm.batchSize", "vsm.shifts", "vsm.availableMinutes",
+    "vsm.demand", "vsm.plannedOutput", "vsm.actualOutput",
+    "machine.number", "machine.status", "machine.theoreticalCapacity",
+    "machine.utilization", "machine.maintenanceCycle", "machine.downtime",
+    "labor.hoursPerShift", "labor.owner",
+    "sampleFrequency", "sampleSize", "defectRate", "owner", "action",
+    "partNo", "type", "usage", "lossRate", "stock", "safetyStock", "supplier",
+    "edge.probability", "edge.transportation.timeUnit", "edge.transportation.distance",
+    "edge.transportation.distanceUnit", "edge.transportation.batchSize",
+    "edge.transportation.owner", "edge.transportation.notes",
+    "edge.rework.reason", "edge.rework.condition", "edge.rework.maxAttempts"
+  ]) {
+    assert.match(text, new RegExp(name.replaceAll(".", "\\.")), `missing inspector field ${name}`);
+  }
+  for (const type of ["number", "checkbox", "multi-select", "select", "person", "date", "url", "attachment", "formula"]) {
+    assert.match(text, new RegExp(`definition\\.type\\s*===\\s*"${type}"`), `missing typed control ${type}`);
+  }
+});
+
+test("canvas modules preserve baseline rendering and interaction operations", async () => {
+  const render = await source("features/canvas/render.js");
+  const interactions = await source("features/canvas/interactions.js");
+  const index = await source("features/canvas/index.js");
+  for (const operation of [
+    "renderNodeCard", "renderEdge", "renderEdgeArrow", "drawMinimap",
+    "redrawEdgesFromDom", "getPortCenter", "fallbackPortCenter"
+  ]) assert.match(render, new RegExp(`\\b${operation}\\b`), `missing canvas render ${operation}`);
+  for (const operation of [
+    "startNodePointer", "startEdgeHandlePointer", "startCanvasPointer",
+    "handleGlobalPointerMove", "handleGlobalPointerUp", "completeConnection",
+    "cancelConnection", "beginEdgeCreation", "finishEdgeDialog", "createPendingEdge",
+    "drawSelectionBox", "completeSelection", "duplicateSelection",
+    "duplicateClipboard", "deleteSelection", "handleKeyboard"
+  ]) assert.match(interactions, new RegExp(`\\b${operation}\\b`), `missing canvas interaction ${operation}`);
+  for (const operation of [
+    "renderBreadcrumbs", "renderFieldMenu", "setViewMode", "fitView",
+    "autoLayout", "editProjectParameters"
+  ]) assert.match(index, new RegExp(`\\b${operation}\\b`), `missing canvas coordinator ${operation}`);
+});
+
+test("pointer viewport updates bypass the full render coordinator", async () => {
+  const app = await source("app.js");
+  const interactions = await source("features/canvas/interactions.js");
+  const renderKey = app.match(/const renderKey = JSON\.stringify\(\{([\s\S]*?)\}\);/)?.[1] || "";
+  assert.doesNotMatch(renderKey, /\bviewport\b/);
+  assert.match(interactions, /applyViewport\(store\.getState\(\),elements\)/);
+});
+
+function fakeTarget() {
+  const listeners = new Map();
+  return {
+    hidden: false,
+    disabled: false,
+    innerHTML: "",
+    textContent: "",
+    style: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    emit(type, event) { return listeners.get(type)?.(event); },
+    querySelectorAll() { return []; }
+  };
+}
+
+function tableClick(nodeId, action) {
+  const row = { dataset: { tableNodeId: nodeId } };
+  const actionTarget = { dataset: { tableAction: action } };
+  return {
+    target: {
+      disabled: false,
+      closest(selector) {
+        if (selector === "[data-table-node-id]") return row;
+        if (selector === "[data-table-action]") return actionTarget;
+        return null;
+      }
+    }
+  };
+}
+
+function projectFixture() {
+  return {
+    project: { id: "project-1", name: "Project", mainGraphId: "main" },
+    projectParameters: { demand: 1, targetYield: 90, shiftMinutes: 480, quantityUnit: "件", timeUnit: "分鐘" },
+    propertyDefinitions: [],
+    people: [],
+    graphs: [{ id: "main", name: "Main", kind: "main", parentNodeId: null }],
+    nodes: [{
+      id: "node-1", graphId: "main", name: "Node", code: "", department: "",
+      status: "active", position: { x: 0, y: 0 }, propertyValues: {},
+      vsm: { cycleTime: 1, effectiveCapacity: 1, yieldRate: 100 },
+      machine: {}, labor: { actual: 0, required: 0 }, materials: [], qualityControls: []
+    }],
+    edges: [],
+    displayPreferences: { fields: [] }
+  };
+}

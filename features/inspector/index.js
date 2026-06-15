@@ -2,102 +2,132 @@ import { selectedEdge, selectedNode } from "../../editor/selectors.js";
 import { edgeInspectorTemplate, nodeInspectorTemplate } from "./templates.js";
 
 export function createInspectorFeature({
-  store, elements = {}, model = {}, domain = {}, toast = () => {}, schedule = setTimeout, cancel = clearTimeout
+  store, elements = {}, model = {}, domain = {}, toast = () => {},
+  schedule = setTimeout, cancel = clearTimeout, window: host = globalThis
 } = {}) {
   const controller = new AbortController();
   let timer = null;
-
   function render(state = store?.getState?.()) {
     if (!state || !elements["inspector-content"]) return;
-    const node = selectedNode(state);
-    const edge = selectedEdge(state);
+    const node = selectedNode(state), edge = selectedEdge(state);
     elements["inspector-empty"].hidden = Boolean(node || edge);
     elements["inspector-content"].hidden = !node && !edge;
     elements["inspector-content"].innerHTML = node
-      ? nodeInspectorTemplate(node, state.project)
-      : edge ? edgeInspectorTemplate(edge) : "";
+      ? nodeInspectorTemplate(node,state.project,domain) : edge ? edgeInspectorTemplate(edge) : "";
   }
-
-  function rawValue(input) {
+  function parseInput(input, definition) {
     if (input.type === "checkbox") return input.checked;
     if (input.multiple) return [...input.selectedOptions].map((option) => option.value);
-    return input.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value;
+    if (definition?.type === "number") return input.value === "" ? null : input.value;
+    if (input.type === "number") return Number(input.value || 0);
+    return input.value;
   }
-
-  function input(event) {
-    const control = event.target;
-    const state = store.getState();
-    const node = selectedNode(state);
-    const edge = selectedEdge(state);
-    let changes;
-    if (control.dataset.propertyId && node) {
-      const definition = state.project.propertyDefinitions.find((item) => item.id === control.dataset.propertyId);
-      const raw = rawValue(control);
-      try {
-        const value = domain.normalizePropertyValue(definition, raw);
-        changes = { propertyValues: { ...node.propertyValues, [definition.id]: value } };
-      } catch (error) {
-        toast(`欄位值無效：${error.message}`, "error");
-        return;
-      }
-    } else if (control.name && (node || edge)) {
-      const path = control.name.replace(/^edge\./, "");
-      changes = nestedChange(path, rawValue(control));
-    } else return;
+  function debounceNode(nodeId, changes) {
     cancel(timer);
-    timer = schedule(() => store.transact("編輯屬性", (draft) =>
-      node ? model.updateNode(draft, node.id, changes) : model.updateEdge(draft, edge.id, changes)), 300);
+    timer = schedule(() => store.transact("編輯工序", (draft) => model.updateNode(draft,nodeId,changes)),180);
   }
-
-  function action(event) {
+  function debounceEdge(edgeId, changes) {
+    cancel(timer);
+    timer = schedule(() => store.transact("編輯連線", (draft) => model.updateEdge(draft,edgeId,changes)),180);
+  }
+  function handleInspectorInput(event) {
+    const input = event.target, state = store.getState();
+    const node = selectedNode(state), edge = selectedEdge(state);
+    if (!node && !edge) return;
+    if (input.dataset.propertyId && node) {
+      const definition = state.project.propertyDefinitions.find((item) => item.id === input.dataset.propertyId && !item.system);
+      if (!definition) return;
+      let normalized;
+      try { normalized = domain.normalizePropertyValue(definition,parseInput(input,definition)); }
+      catch (error) { toast(`欄位值無效：${error.message}`,"error"); return; }
+      debounceNode(node.id,{propertyValues:{...node.propertyValues,[definition.id]:normalized}});
+      return;
+    }
+    if (input.dataset.materialKey && node) {
+      const materials = structuredClone(node.materials);
+      materials[Number(input.dataset.materialIndex)][input.dataset.materialKey] = parseInput(input);
+      debounceNode(node.id,{materials}); return;
+    }
+    if (input.dataset.qualityKey && node) {
+      const qualityControls = structuredClone(node.qualityControls || []);
+      qualityControls[Number(input.dataset.qualityIndex)][input.dataset.qualityKey] = parseInput(input);
+      debounceNode(node.id,{qualityControls}); return;
+    }
+    if (!input.name) return;
+    if (input.name.startsWith("edge.") && edge) debounceEdge(edge.id,nestedChange(edge,input.name.slice(5),parseInput(input)));
+    else if (node) debounceNode(node.id,nestedChange(node,input.name,parseInput(input)));
+  }
+  function handleInspectorAction(event) {
     const button = event.target.closest("[data-inspector-action]");
     if (!button) return;
-    const state = store.getState();
-    const node = selectedNode(state);
-    const edge = selectedEdge(state);
-    const actionName = button.dataset.inspectorAction;
-    if (actionName === "delete-node") {
-      store.transact("刪除工序", (draft) => model.removeNodes(draft, [node.id]));
-      store.updateEphemeral({ selectedNodeIds: new Set() });
-    } else if (actionName === "delete-edge") {
-      store.transact("刪除連線", (draft) => model.removeEdges(draft, [edge.id]));
-      store.updateEphemeral({ selectedEdgeId: null });
-    } else if (actionName === "add-material") {
-      store.transact("新增物料", (draft) => model.updateNode(draft, node.id, {
-        materials: [...node.materials, { name:"", partNo:"", type:"", usage:0, unit:"", supplier:"", lossRate:0, stock:0, safetyStock:0 }]
-      }));
-    } else if (actionName === "add-quality-control") {
-      store.transact("新增品質管制", (draft) => model.updateNode(draft, node.id, {
-        qualityControls: [...node.qualityControls, { id: crypto.randomUUID(), item:"", method:"", standard:"", sampleFrequency:"", sampleSize:0, defectRate:0, owner:"", action:"" }]
-      }));
-    } else if (actionName === "add-custom-field") {
-      const key = globalThis.prompt?.("欄位代碼（英文字母開頭）");
-      if (!key || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return toast("欄位代碼格式無效", "error");
-      const name = globalThis.prompt?.("欄位名稱", key) || key;
-      store.transact("新增自訂欄位", (draft) =>
-        domain.addPropertyDefinition(draft, {
-          id: `custom:${crypto.randomUUID()}`, key, name, type: "text", group: "custom"
-        }));
+    const state = store.getState(), node = selectedNode(state), edge = selectedEdge(state);
+    const action = button.dataset.inspectorAction;
+    if (action === "delete-node" && node) {
+      if (node.subflowId && !host.confirm?.("刪除此節點也會刪除其子流程，確定繼續？")) return;
+      store.transact("刪除工序",(draft)=>model.removeNodes(draft,[node.id]));
+      store.updateEphemeral({selectedNodeIds:new Set()}); return;
     }
+    if (action === "delete-edge" && edge) {
+      store.transact("刪除連線",(draft)=>model.removeEdges(draft,[edge.id]));
+      store.updateEphemeral({selectedEdgeId:null}); return;
+    }
+    if (action === "duplicate-node" && node) {
+      let duplicateId = null;
+      store.transact("複製工序",(draft)=>{
+        const next=model.addNode(draft,state.currentGraphId,{
+          ...structuredClone(node),id:undefined,name:`${node.name} 複本`,subflowId:null,
+          position:{x:node.position.x+35,y:node.position.y+35}
+        });
+        duplicateId=next.nodes.at(-1).id;
+        return next;
+      });
+      if (duplicateId) store.updateEphemeral({
+        selectedNodeIds:new Set([duplicateId]),selectedEdgeId:null
+      });
+      return;
+    }
+    if (action === "add-material" && node) updateNodeList("新增物料",node,"materials",[
+      ...node.materials,{name:"",partNo:"",type:"material",usage:0,unit:"件",lossRate:0,stock:0,safetyStock:0,supplier:""}
+    ]);
+    if (action === "remove-material" && node) updateNodeList("移除物料",node,"materials",
+      node.materials.filter((_,index)=>index!==Number(button.dataset.index)));
+    if (action === "add-quality-control" && node) updateNodeList("新增品質管制",node,"qualityControls",[
+      ...(node.qualityControls||[]),{id:crypto.randomUUID(),item:"",method:"",standard:"",sampleFrequency:"",sampleSize:0,defectRate:0,owner:"",action:""}
+    ]);
+    if (action === "remove-quality-control" && node) updateNodeList("移除品質管制",node,"qualityControls",
+      (node.qualityControls||[]).filter((_,index)=>index!==Number(button.dataset.index)));
+    if (action === "add-custom-field") addCustomField(state);
   }
-
+  function updateNodeList(label,node,key,value) {
+    store.transact(label,(draft)=>model.updateNode(draft,node.id,{[key]:value}));
+  }
+  function addCustomField(state) {
+    const label = host.prompt?.("欄位名稱","自訂指標"); if (!label?.trim()) return;
+    const definitions = state.project.propertyDefinitions.filter((item)=>!item.system);
+    const key = host.prompt?.("欄位代碼（英文、數字、底線）",`field_${definitions.length+1}`)?.trim();
+    if (!key || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return toast("欄位代碼格式無效","error");
+    if (definitions.some((item)=>item.key===key)) return toast("欄位代碼已存在","error");
+    const inputType = host.prompt?.("型別：text / number / percentage / boolean / date / select / unit / formula","number");
+    const type = inputType==="boolean"?"checkbox":["percentage","unit"].includes(inputType)?"number":inputType || "text";
+    const formula = type==="formula" ? host.prompt?.("公式，可引用本卡片欄位及 @專案參數","cycleTime * @demand") || "" : "";
+    const visibleWhen = host.prompt?.("顯示條件（可留空）","") || "";
+    store.transact("新增自訂欄位",(draft)=>{
+      const id=crypto.randomUUID();
+      const next=domain.addPropertyDefinition(draft,{id,key,name:label.trim(),type,formula,config:inputType==="percentage"?{unit:"percent"}:{}});
+      const definition=next.propertyDefinitions.find((item)=>item.id===id); definition.visibleWhen=visibleWhen;
+      next.displayPreferences.fields.push(`custom:${key}`); return next;
+    });
+  }
   function bind() {
-    elements["inspector-content"]?.addEventListener("change", input, { signal: controller.signal });
-    elements["inspector-content"]?.addEventListener("input", input, { signal: controller.signal });
-    elements["inspector-content"]?.addEventListener("click", action, { signal: controller.signal });
+    for (const type of ["input","change"]) elements["inspector-content"]?.addEventListener(type,handleInspectorInput,{signal:controller.signal});
+    elements["inspector-content"]?.addEventListener("click",handleInspectorAction,{signal:controller.signal});
   }
-  function destroy() { controller.abort(); cancel(timer); }
-  return { bind, render, destroy };
+  return {bind,render,destroy(){controller.abort();cancel(timer);}};
 }
 
-function nestedChange(path, value) {
-  const [root, ...rest] = path.split(".");
-  if (!rest.length) return { [root]: value };
-  const result = {};
-  let cursor = result[root] = {};
-  rest.forEach((key, index) => {
-    if (index === rest.length - 1) cursor[key] = value;
-    else cursor = cursor[key] = {};
-  });
-  return result;
+function nestedChange(object,path,value) {
+  const parts=path.split("."); if(parts.length===1)return{[parts[0]]:value};
+  const [root,...rest]=parts,next=structuredClone(object[root]||{}); let cursor=next;
+  while(rest.length>1){const key=rest.shift();cursor[key]=structuredClone(cursor[key]||{});cursor=cursor[key];}
+  cursor[rest[0]]=value; return {[root]:next};
 }

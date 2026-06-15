@@ -6,7 +6,8 @@ export function createLibraryFeature({
   repository = {},
   model = {},
   toast = () => {},
-  window: host = globalThis
+  window: host = globalThis,
+  document: documentRef = globalThis.document
 } = {}) {
   const controller = new AbortController();
   const on = (target, type, listener) => target?.addEventListener?.(type, listener, {
@@ -27,8 +28,9 @@ export function createLibraryFeature({
   }
 
   async function open(projectId) {
-    const project = await repository.getProject(projectId);
-    if (!project) return toast("找不到專案", "error");
+    const storedProject = await repository.getProject(projectId);
+    if (!storedProject) return toast("找不到專案", "error");
+    const project = model.deserializeProject(JSON.stringify(storedProject));
     project.project.lastOpenedAt = new Date().toISOString();
     await repository.saveProject(project);
     store.openProject(project);
@@ -89,15 +91,20 @@ export function createLibraryFeature({
     if (action === "rename") {
       const name = host.prompt?.("新的專案名稱", project.project.name);
       if (name?.trim()) await repository.saveProject({
-        ...project, project: { ...project.project, name: name.trim() }
+        ...project,
+        project: { ...project.project, name: name.trim() },
+        updatedAt: new Date().toISOString()
       });
     } else if (action === "duplicate") {
       const copy = structuredClone(project);
       copy.project.id = crypto.randomUUID();
       copy.project.name += " - 複本";
+      copy.createdAt = copy.updatedAt = new Date().toISOString();
       await repository.saveProject(copy);
     } else if (action === "delete" && host.confirm?.(`確定刪除「${project.project.name}」？`)) {
       await repository.deleteProject(id);
+    } else if (!["rename", "duplicate", "delete"].includes(action)) {
+      toast("不支援的操作", "error");
     }
     await refresh();
   }
@@ -107,9 +114,13 @@ export function createLibraryFeature({
     if (!file) return;
     try {
       const project = model.deserializeProject(await file.text());
+      const existing = await repository.getProject(project.project.id);
+      if (existing && !host.confirm?.(`專案「${project.project.name}」已存在，是否覆蓋？`)) {
+        project.project.id = crypto.randomUUID();
+        project.project.name += " - 匯入";
+      }
       await repository.saveProject(project);
       await refresh();
-      await open(project.project.id);
       toast("JSON 專案已匯入");
     } catch (error) {
       toast(`匯入失敗：${error.message}`, "error");
@@ -122,9 +133,9 @@ export function createLibraryFeature({
     const project = store.getState().project;
     if (!project) return;
     const blob = new Blob([model.serializeProject(project)], { type: "application/json" });
-    const link = document.createElement("a");
+    const link = documentRef.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `${sanitizeFilename(project.project.name)}.json`;
+    link.download = `${sanitizeFilename(project.project.name)}.vsm.json`;
     link.click();
     URL.revokeObjectURL(link.href);
     toast("已匯出完整 JSON 專案");
