@@ -438,6 +438,7 @@ test("pointer viewport updates bypass the full render coordinator", async () => 
 test("canvas pointermove pan and selection frames do not write ephemeral store state", async () => {
   const { createCanvasInteractions } = await import("../features/canvas/interactions.js");
   let updates = 0;
+  let stateReads = 0;
   let state = {
     project: projectFixture(),
     currentGraphId: "main",
@@ -455,7 +456,10 @@ test("canvas pointermove pan and selection frames do not write ephemeral store s
   selectionBox.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
   const interactions = createCanvasInteractions({
     store: {
-      getState: () => structuredClone(state),
+      getState: () => {
+        stateReads++;
+        return structuredClone(state);
+      },
       updateEphemeral(patch) {
         updates++;
         state = { ...state, ...patch };
@@ -471,12 +475,16 @@ test("canvas pointermove pan and selection frames do not write ephemeral store s
     }
   });
 
+  interactions.handleGlobalPointerMove({ clientX: 1, clientY: 1 });
+  assert.equal(stateReads, 0);
+
   interactions.startCanvasPointer({
     clientX: 10,
     clientY: 10,
     shiftKey: false,
     target: { closest: () => null }
   });
+  stateReads = 0;
   updates = 0;
   interactions.handleGlobalPointerMove({ clientX: 20, clientY: 30 });
   assert.equal(updates, 0);

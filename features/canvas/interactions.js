@@ -69,6 +69,7 @@ export function createCanvasInteractions({
     store.updateEphemeral(patch);
   }
   function handleGlobalPointerMove(event) {
+    if(!frame.drag&&!frame.pan&&!frame.connection&&!frame.selection)return;
     const state=store.getState();
     if(frame.drag){const point=screenToWorld(event.clientX,event.clientY,state),dx=point.x-frame.drag.start.x,dy=point.y-frame.drag.start.y;
       for(const origin of frame.drag.origins){const card=findNodeCard(origin.id,elements);if(!card)continue;
