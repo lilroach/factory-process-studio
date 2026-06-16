@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 
 const root = new URL("../", import.meta.url);
 
@@ -76,6 +76,16 @@ function dependencyFixture(factoryName) {
   return {};
 }
 
+async function collectFiles(directory) {
+  const files = [];
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const url = new URL(`${entry.name}${entry.isDirectory() ? "/" : ""}`, directory);
+    if (entry.isDirectory()) files.push(...await collectFiles(url));
+    else if (entry.isFile() && /\.(?:js|mjs)$/.test(entry.name)) files.push(url);
+  }
+  return files;
+}
+
 test("canvas and inspector implementation live in their responsibility modules", async () => {
   const canvas = await source("features/canvas/index.js");
   const render = await source("features/canvas/render.js");
@@ -100,7 +110,23 @@ test("javascript checker recursively checks modules and ignores generated direct
   assert.match(checker, /\.git/);
   assert.match(checker, /\.superpowers/);
   assert.match(checker, /\.od-skills/);
+  assert.match(checker, /mjs/);
   assert.match(checker, /--check/);
+});
+
+test("final architecture guards keep core DOM-free and package zero-runtime-dependency", async () => {
+  const packageJson = JSON.parse(await source("package.json"));
+  assert.equal(packageJson.dependencies, undefined);
+
+  const coreFiles = await collectFiles(new URL("../core/", import.meta.url));
+  for (const file of coreFiles) {
+    const text = await readFile(file, "utf8");
+    assert.doesNotMatch(
+      text,
+      /\b(?:document|window|HTMLElement|Element|querySelector|addEventListener)\b/,
+      file.pathname
+    );
+  }
 });
 
 test("app imports without browser globals and exports initialize", async () => {
