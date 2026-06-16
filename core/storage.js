@@ -162,13 +162,13 @@ export function createIndexedDbAdapter(indexedDb = globalThis.indexedDB) {
       const database = await openDatabase(indexedDb);
       const transaction = database.transaction([PROJECTS_STORE, ATTACHMENTS_STORE], "readwrite");
       transaction.objectStore(PROJECTS_STORE).delete(id);
-      await deleteAttachmentsForProject(transaction.objectStore(ATTACHMENTS_STORE), id);
+      await deleteAttachmentsForProject(transaction.objectStore(ATTACHMENTS_STORE), id, keyRangeFor(indexedDb));
       await transactionDone(transaction);
     },
     async listAttachments(projectId) {
       const database = await openDatabase(indexedDb);
       const store = database.transaction(ATTACHMENTS_STORE).objectStore(ATTACHMENTS_STORE);
-      return getAttachmentsByProjectId(store, projectId);
+      return getAttachmentsByProjectId(store, projectId, keyRangeFor(indexedDb));
     },
     async getAttachment(id) {
       const database = await openDatabase(indexedDb);
@@ -193,7 +193,7 @@ export function createIndexedDbAdapter(indexedDb = globalThis.indexedDB) {
       const attachmentStore = transaction.objectStore(ATTACHMENTS_STORE);
       const projectId = projectIdFromProject(project);
 
-      await deleteAttachmentsForProject(attachmentStore, projectId);
+      await deleteAttachmentsForProject(attachmentStore, projectId, keyRangeFor(indexedDb));
       for (const attachment of attachments) {
         attachmentStore.put(attachment);
       }
@@ -394,17 +394,21 @@ function transactionDone(transaction) {
   });
 }
 
-async function getAttachmentsByProjectId(store, projectId) {
-  if (typeof IDBKeyRange !== "undefined" && store.index) {
-    return request(store.index(ATTACHMENTS_PROJECT_INDEX).getAll(IDBKeyRange.only(projectId)));
+function keyRangeFor(indexedDb) {
+  return indexedDb?.IDBKeyRange ?? globalThis.IDBKeyRange;
+}
+
+async function getAttachmentsByProjectId(store, projectId, keyRange = globalThis.IDBKeyRange) {
+  if (keyRange && store.index) {
+    return request(store.index(ATTACHMENTS_PROJECT_INDEX).getAll(keyRange.only(projectId)));
   }
 
   const attachments = await request(store.getAll());
   return attachments.filter((attachment) => attachment.projectId === projectId);
 }
 
-async function deleteAttachmentsForProject(store, projectId) {
-  const attachments = await getAttachmentsByProjectId(store, projectId);
+async function deleteAttachmentsForProject(store, projectId, keyRange = globalThis.IDBKeyRange) {
+  const attachments = await getAttachmentsByProjectId(store, projectId, keyRange);
   for (const attachment of attachments) {
     store.delete(attachment.id);
   }

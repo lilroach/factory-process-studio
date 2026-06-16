@@ -98,31 +98,35 @@ test("rejects single attachment and project total capacity overflow", async () =
   assert.equal((await repository.listAttachments("project-1")).length, 10);
 });
 
-test("replaceProjectBundle rolls back memory writes on validation failure", async () => {
-  const repository = createProjectRepository(createMemoryStorageAdapter());
+test("memory adapter replaceProjectBundle rolls back write-stage failures", async () => {
+  const adapter = createMemoryStorageAdapter();
   const originalProject = attachmentProject(["existing"]);
-  await repository.replaceProjectBundle({
+  await adapter.replaceProjectBundle({
     project: originalProject,
     attachments: [attachmentRecord({ id: "existing", name: "existing.txt" })]
   });
 
+  const projectThatFailsAfterAttachmentWrites = {
+    project: { id: "project-1", name: "流程" },
+    nodes: [{ id: "node-1", propertyValues: { files: ["replacement"] } }],
+    get failDuringFinalProjectClone() {
+      throw new Error("forced write-stage failure");
+    }
+  };
+
   await assert.rejects(
-    () =>
-      repository.replaceProjectBundle({
-        project: attachmentProject(["replacement"]),
-        attachments: [
-          attachmentRecord({ id: "replacement", name: "replacement.txt" }),
-          attachmentRecord({ id: "bad", name: "", projectId: "project-1" })
-        ]
-      }),
-    /name/i
+    () => adapter.replaceProjectBundle({
+      project: projectThatFailsAfterAttachmentWrites,
+      attachments: [attachmentRecord({ id: "replacement", name: "replacement.txt" })]
+    }),
+    /forced write-stage failure/i
   );
 
   assert.deepEqual(
-    (await repository.listAttachments("project-1")).map((item) => item.id),
+    (await adapter.listAttachments("project-1")).map((item) => item.id),
     ["existing"]
   );
-  assert.deepEqual((await repository.getProject("project-1")).nodes[0].propertyValues.files, ["existing"]);
+  assert.deepEqual((await adapter.getProject("project-1")).nodes[0].propertyValues.files, ["existing"]);
 });
 
 test("deleteProject cascades attachment deletion", async () => {
@@ -179,8 +183,10 @@ test("attachment records are cloned defensively while preserving immutable blob 
   assert.equal(stored.blob, blob);
 });
 
-test("indexeddb adapter exposes repository adapter methods and rejects unavailable indexedDB clearly", async () => {
-  const adapter = createIndexedDbAdapter(fakeIndexedDb());
+test("indexeddb adapter upgrades to v2 and transactions project attachment bundles", async () => {
+  const indexedDb = createFakeIndexedDb({ requireProjectIdIndex: true });
+  const adapter = createIndexedDbAdapter(indexedDb);
+  const repository = createProjectRepository(adapter);
 
   for (const method of [
     "listProjects",
@@ -196,6 +202,41 @@ test("indexeddb adapter exposes repository adapter methods and rejects unavailab
     assert.equal(typeof adapter[method], "function");
   }
 
+  await repository.replaceProjectBundle({
+    project: attachmentProject(["new-a", "new-b"]),
+    attachments: [
+      attachmentRecord({ id: "new-a", name: "new-a.txt" }),
+      attachmentRecord({ id: "new-b", name: "new-b.txt" })
+    ]
+  });
+
+  assert.deepEqual(indexedDb.openCalls, [{ name: "factory-flow-master", version: 2 }]);
+  assert.deepEqual(indexedDb.database.storeDefinitions.projects, { keyPath: "project.id", indexes: {} });
+  assert.deepEqual(indexedDb.database.storeDefinitions.attachments, {
+    keyPath: "id",
+    indexes: { projectId: { keyPath: "projectId", options: { unique: false } } }
+  });
+  assert.ok(indexedDb.database.indexReads > 0);
+  assert.deepEqual(
+    (await repository.listAttachments("project-1")).map((item) => item.id),
+    ["new-a", "new-b"]
+  );
+
+  await repository.replaceProjectBundle({
+    project: attachmentProject(["replacement"]),
+    attachments: [attachmentRecord({ id: "replacement", name: "replacement.txt" })]
+  });
+  assert.deepEqual(
+    (await repository.listAttachments("project-1")).map((item) => item.id),
+    ["replacement"]
+  );
+
+  await repository.deleteProject("project-1");
+  assert.equal(await repository.getProject("project-1"), undefined);
+  assert.deepEqual(await repository.listAttachments("project-1"), []);
+});
+
+test("indexeddb adapter rejects unavailable indexedDB clearly", async () => {
   await assert.rejects(() => createIndexedDbAdapter(null).listProjects(), /indexeddb.*unavailable/i);
 });
 
@@ -234,10 +275,134 @@ function blobLike(size, type = "application/octet-stream") {
   };
 }
 
-function fakeIndexedDb() {
+function createFakeIndexedDb(options = {}) {
+  const database = new FakeDatabase(options);
   return {
-    open() {
-      throw new Error("fake open should not be called by shape test");
+    database,
+    IDBKeyRange: {
+      only(value) {
+        return { only: value };
+      }
+    },
+    openCalls: [],
+    open(name, version) {
+      this.openCalls.push({ name, version });
+      const openRequest = {};
+      queueMicrotask(() => {
+        openRequest.result = database;
+        openRequest.onupgradeneeded?.();
+        openRequest.onsuccess?.();
+      });
+      return openRequest;
     }
   };
+}
+
+class FakeDatabase {
+  constructor(options) {
+    this.options = options;
+    this.indexReads = 0;
+    this.storeDefinitions = {};
+    this.storeData = {};
+    this.objectStoreNames = {
+      contains: (name) => Object.hasOwn(this.storeDefinitions, name)
+    };
+  }
+
+  createObjectStore(name, options) {
+    this.storeDefinitions[name] = { keyPath: options.keyPath, indexes: {} };
+    this.storeData[name] = new Map();
+    return new FakeObjectStore(this, name);
+  }
+
+  transaction(storeNames) {
+    const transaction = new FakeTransaction(this, Array.isArray(storeNames) ? storeNames : [storeNames]);
+    queueMicrotask(() => transaction.complete());
+    return transaction;
+  }
+}
+
+class FakeTransaction {
+  constructor(database, storeNames) {
+    this.database = database;
+    this.storeNames = storeNames;
+    this.error = null;
+    this.completed = false;
+    this.completeHandler = null;
+  }
+
+  set oncomplete(handler) {
+    this.completeHandler = handler;
+    if (this.completed && handler) {
+      queueMicrotask(handler);
+    }
+  }
+
+  get oncomplete() {
+    return this.completeHandler;
+  }
+
+  objectStore(name) {
+    assert.ok(this.storeNames.includes(name), `transaction did not include ${name}`);
+    return new FakeObjectStore(this.database, name);
+  }
+
+  complete() {
+    this.completed = true;
+    this.completeHandler?.();
+  }
+}
+
+class FakeObjectStore {
+  constructor(database, name) {
+    this.database = database;
+    this.name = name;
+  }
+
+  createIndex(name, keyPath, options) {
+    this.database.storeDefinitions[this.name].indexes[name] = { keyPath, options };
+  }
+
+  index(name) {
+    assert.ok(Object.hasOwn(this.database.storeDefinitions[this.name].indexes, name));
+    return {
+      getAll: (range) => {
+        this.database.indexReads += 1;
+        return fakeRequest(
+          Array.from(this.database.storeData[this.name].values()).filter((record) => record.projectId === range.only)
+        );
+      }
+    };
+  }
+
+  getAll() {
+    if (this.database.options.requireProjectIdIndex && this.name === "attachments") {
+      throw new Error("attachments must be read through the projectId index");
+    }
+    return fakeRequest(Array.from(this.database.storeData[this.name].values()));
+  }
+
+  get(id) {
+    return fakeRequest(this.database.storeData[this.name].get(id));
+  }
+
+  put(record) {
+    this.database.storeData[this.name].set(valueAtKeyPath(record, this.database.storeDefinitions[this.name].keyPath), record);
+    return fakeRequest(undefined);
+  }
+
+  delete(id) {
+    this.database.storeData[this.name].delete(id);
+    return fakeRequest(undefined);
+  }
+}
+
+function fakeRequest(result) {
+  const request = { result };
+  queueMicrotask(() => request.onsuccess?.());
+  return request;
+}
+
+function valueAtKeyPath(record, keyPath) {
+  return keyPath.split(".").reduce((value, property) => value?.[property], record);
 }
