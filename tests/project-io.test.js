@@ -71,6 +71,46 @@ test("prepareImportedCopy clones a bundle with a new project id and attachment p
   assert.equal(bundle.attachments[0].projectId, "project-1");
 });
 
+test("prepareImportedCopy rewrites copied attachment ids and node property values", async () => {
+  const project = attachmentProject("附件副本");
+  project.propertyDefinitions.push({
+    id: "property-inactive-files",
+    key: "inactiveFiles",
+    name: "Inactive files",
+    description: "",
+    group: "custom",
+    type: "attachment",
+    required: false,
+    active: false,
+    system: false,
+    defaultValue: null,
+    display: { card: false, table: false, inspector: false },
+    order: 101,
+    config: {}
+  });
+  project.nodes[0].propertyValues["property-files"] = ["attachment-1", "missing-attachment"];
+  project.nodes[0].propertyValues["property-inactive-files"] = ["attachment-2"];
+  const bundle = await deserializeProjectBundle(await serializeProjectBundle({
+    project,
+    attachments: [
+      attachmentRecord({ id: "attachment-1", name: "first.txt" }),
+      attachmentRecord({ id: "attachment-2", name: "second.txt" })
+    ]
+  }));
+  bundle.project.nodes[0].propertyValues["property-inactive-files"] = "attachment-2";
+
+  const copy = prepareImportedCopy(bundle);
+  const copiedIds = copy.attachments.map((attachment) => attachment.id);
+
+  assert.equal(new Set(copiedIds).size, 2);
+  assert.ok(copiedIds.every((id) => !["attachment-1", "attachment-2"].includes(id)));
+  assert.deepEqual(copy.project.nodes[0].propertyValues["property-files"], [copiedIds[0], "missing-attachment"]);
+  assert.equal(copy.project.nodes[0].propertyValues["property-inactive-files"], copiedIds[1]);
+  assert.deepEqual(bundle.project.nodes[0].propertyValues["property-files"], ["attachment-1", "missing-attachment"]);
+  assert.equal(bundle.project.nodes[0].propertyValues["property-inactive-files"], "attachment-2");
+  assert.deepEqual(bundle.attachments.map((attachment) => attachment.id), ["attachment-1", "attachment-2"]);
+});
+
 test("accepts project-only JSON as a backward-compatible empty bundle", async () => {
   const project = attachmentProject();
 

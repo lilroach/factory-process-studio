@@ -220,6 +220,14 @@ export function deleteProject(id) {
   return defaultRepository.deleteProject(id);
 }
 
+export function listAttachments(projectId) {
+  return defaultRepository.listAttachments(projectId);
+}
+
+export function replaceProjectBundle(bundle) {
+  return defaultRepository.replaceProjectBundle(bundle);
+}
+
 function validateAttachmentRecord(record) {
   if (!record || typeof record !== "object") {
     throw new Error("Attachment record is required");

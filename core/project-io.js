@@ -58,7 +58,11 @@ export function estimateProjectBundleBytes(project, attachments) {
 
 export function prepareImportedCopy(bundle) {
   const project = structuredClone(bundle.project);
-  const attachments = bundle.attachments.map(cloneAttachmentPreservingBlob);
+  const attachmentIdMap = new Map(bundle.attachments.map((attachment) => [attachment.id, crypto.randomUUID()]));
+  const attachments = bundle.attachments.map((attachment) => ({
+    ...cloneAttachmentPreservingBlob(attachment),
+    id: attachmentIdMap.get(attachment.id)
+  }));
   const newProjectId = crypto.randomUUID();
   const now = new Date().toISOString();
 
@@ -70,6 +74,7 @@ export function prepareImportedCopy(bundle) {
   for (const attachment of attachments) {
     attachment.projectId = newProjectId;
   }
+  rewriteAttachmentPropertyValues(project, attachmentIdMap);
 
   return { project, attachments };
 }
@@ -189,6 +194,33 @@ function cloneAttachmentPreservingBlob(attachment) {
     ...structuredClone({ ...attachment, blob: undefined }),
     blob: attachment.blob
   };
+}
+
+function rewriteAttachmentPropertyValues(project, attachmentIdMap) {
+  const attachmentDefinitionIds = new Set(
+    (Array.isArray(project.propertyDefinitions) ? project.propertyDefinitions : [])
+      .filter((definition) => definition?.type === "attachment")
+      .map((definition) => definition.id)
+  );
+
+  for (const node of Array.isArray(project.nodes) ? project.nodes : []) {
+    const values = node?.propertyValues;
+    if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+    for (const definitionId of attachmentDefinitionIds) {
+      if (!Object.hasOwn(values, definitionId)) continue;
+      values[definitionId] = rewriteAttachmentValue(values[definitionId], attachmentIdMap);
+    }
+  }
+}
+
+function rewriteAttachmentValue(value, attachmentIdMap) {
+  if (typeof value === "string") {
+    return attachmentIdMap.get(value) || value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (typeof item === "string" ? attachmentIdMap.get(item) || item : item));
+  }
+  return value;
 }
 
 function stringBytes(value) {

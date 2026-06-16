@@ -100,6 +100,28 @@ test("app imports without browser globals and exports initialize", async () => {
   }
 });
 
+test("app repository wiring includes complete backup attachment methods", async () => {
+  const app = await source("app.js");
+  const storage = await import("../core/storage.js");
+  const repositoryBody = app.match(/const repository = \{([\s\S]*?)\n  \};/)?.[1] || "";
+
+  for (const method of [
+    "listProjects",
+    "getProject",
+    "saveProject",
+    "deleteProject",
+    "listAttachments",
+    "replaceProjectBundle"
+  ]) {
+    assert.equal(typeof storage[method], "function", `storage must export ${method}`);
+    assert.match(
+      repositoryBody,
+      new RegExp(`${method}:\\s*storage\\.${method}\\b`),
+      `app repository must pass storage.${method}`
+    );
+  }
+});
+
 test("table binding toggles child and detail expansion through ephemeral state", async () => {
   const { createTableFeature } = await import("../features/table/index.js");
   const body = fakeTarget();

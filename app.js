@@ -27,7 +27,9 @@ export async function initialize({
     listProjects: storage.listProjects,
     getProject: storage.getProject,
     saveProject: storage.saveProject,
-    deleteProject: storage.deleteProject
+    deleteProject: storage.deleteProject,
+    listAttachments: storage.listAttachments,
+    replaceProjectBundle: storage.replaceProjectBundle
   };
   const store = createEditorStore({
     saveProject: repository.saveProject,
