@@ -124,10 +124,31 @@ test("composition root injects validation before writing storage", async () => {
   assert.match(app, /createEditorStore\(\{[\s\S]*?saveProject:[\s\S]*?validateProject/);
 });
 
+test("property manager exposes shared definition and people controls", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+
+  for (const id of [
+    "property-manager-button",
+    "property-dialog",
+    "property-definition-list",
+    "property-editor-form",
+    "property-people-list"
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
+  }
+  assert.match(app, /createPropertiesFeature/);
+  assert.match(app, /addPropertyDefinition/);
+  assert.match(app, /updatePropertyDefinition/);
+  assert.match(app, /deactivateProperty/);
+  assert.match(app, /restoreProperty/);
+});
+
 test("imported identifiers are escaped before entering HTML and SVG attributes", async () => {
   const sources = await Promise.all([
     "../features/library/index.js",
     "../features/canvas/index.js",
+    "../features/properties/index.js",
     "../features/canvas/render.js",
     "../features/table/index.js",
     "../features/inspector/templates.js",

@@ -17,6 +17,7 @@ export const ELEMENT_IDS = Object.freeze([
   "redo-button",
   "field-display-button",
   "field-display-menu",
+  "property-manager-button",
   "export-button",
   "analyze-button",
   "graph-title",
@@ -48,6 +49,11 @@ export const ELEMENT_IDS = Object.freeze([
   "edge-form",
   "edge-dialog-title",
   "edge-fields",
+  "property-dialog",
+  "property-definition-list",
+  "property-editor-form",
+  "property-people-list",
+  "property-active-filter",
   "toast-region"
 ]);
 

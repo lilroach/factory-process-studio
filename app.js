@@ -4,7 +4,14 @@ import * as geometry from "./core/geometry.js";
 import * as model from "./core/model.js";
 import { validateProject } from "./core/model.js";
 import {
-  addPropertyDefinition, normalizePropertyValue, projectNodeFields
+  addPropertyDefinition,
+  convertPropertyType,
+  deactivateProperty,
+  normalizePropertyValue,
+  previewPropertyTypeConversion,
+  projectNodeFields,
+  restoreProperty,
+  updatePropertyDefinition
 } from "./core/properties.js";
 import * as storage from "./core/storage.js";
 import { buildTableRows } from "./core/table.js";
@@ -13,6 +20,7 @@ import { createAnalysisFeature } from "./features/analysis/index.js";
 import { createCanvasFeature } from "./features/canvas/index.js";
 import { createInspectorFeature } from "./features/inspector/index.js";
 import { createLibraryFeature } from "./features/library/index.js";
+import { createPropertiesFeature } from "./features/properties/index.js";
 import { createTableFeature } from "./features/table/index.js";
 import { cacheElements } from "./ui/dom.js";
 import { createToast } from "./ui/toast.js";
@@ -51,11 +59,22 @@ export async function initialize({
       addPropertyDefinition, evaluateFields, normalizePropertyValue, projectNodeFields
     }
   });
+  const propertiesFeature = createPropertiesFeature({
+    ...shared,
+    domain: {
+      addPropertyDefinition,
+      convertPropertyType,
+      deactivateProperty,
+      previewPropertyTypeConversion,
+      restoreProperty,
+      updatePropertyDefinition
+    }
+  });
   const analysisFeature = createAnalysisFeature({
     ...shared, domain: { analyzeGraph, evaluateFields }
   });
   const features = [
-    libraryFeature, canvasFeature, tableFeature, inspectorFeature, analysisFeature
+    libraryFeature, canvasFeature, tableFeature, inspectorFeature, propertiesFeature, analysisFeature
   ];
   let lastRenderKey = "";
   let lastGraphId = null;

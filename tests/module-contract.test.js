@@ -19,6 +19,7 @@ test("app is a small composition root wired to the editor store and feature fact
     "createCanvasFeature",
     "createTableFeature",
     "createInspectorFeature",
+    "createPropertiesFeature",
     "createAnalysisFeature"
   ]) {
     assert.match(app, new RegExp(`\\b${factory}\\b`));
@@ -40,15 +41,14 @@ test("feature modules expose uniform lifecycle factories without importing each 
     ["features/canvas/index.js", "createCanvasFeature"],
     ["features/table/index.js", "createTableFeature"],
     ["features/inspector/index.js", "createInspectorFeature"],
+    ["features/properties/index.js", "createPropertiesFeature"],
     ["features/analysis/index.js", "createAnalysisFeature"]
   ];
 
   for (const [path, factoryName] of modules) {
     const module = await import(new URL(path, root));
     assert.equal(typeof module[factoryName], "function", `${path} must export ${factoryName}`);
-    const dependencies = factoryName === "createInspectorFeature"
-      ? { domain: { projectNodeFields() {}, evaluateFields() {} } }
-      : {};
+    const dependencies = dependencyFixture(factoryName);
     const feature = module[factoryName](dependencies);
     assert.equal(typeof feature.bind, "function", `${factoryName}.bind`);
     assert.equal(typeof feature.render, "function", `${factoryName}.render`);
@@ -58,6 +58,23 @@ test("feature modules expose uniform lifecycle factories without importing each 
     assert.doesNotMatch(text, /from\s+["']\.\.\/(?:library|canvas|table|inspector|analysis)\//);
   }
 });
+
+function dependencyFixture(factoryName) {
+  if (factoryName === "createInspectorFeature") {
+    return { domain: { projectNodeFields() {}, evaluateFields() {} } };
+  }
+  if (factoryName === "createPropertiesFeature") {
+    return {
+      domain: {
+        addPropertyDefinition() {},
+        updatePropertyDefinition() {},
+        deactivateProperty() {},
+        restoreProperty() {}
+      }
+    };
+  }
+  return {};
+}
 
 test("canvas and inspector implementation live in their responsibility modules", async () => {
   const canvas = await source("features/canvas/index.js");

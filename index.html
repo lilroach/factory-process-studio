@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1220" />
+    <title>製程管理大師</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+    <section id="library-view" class="view library-view">
+      <header class="library-header">
+        <div class="brand">
+          <span class="brand-mark">FM</span>
+          <div>
+            <strong>製程管理大師</strong>
+            <span>Factory Flow Master</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="button secondary" id="import-button">匯入 JSON</button>
+          <button class="button primary" id="new-project-button">建立流程專案</button>
+          <input id="import-input" type="file" accept=".json,application/json" hidden />
+        </div>
+      </header>
+
+      <main class="library-main">
+        <section class="hero">
+          <div>
+            <span class="eyebrow">LOCAL VSM WORKSPACE</span>
+            <h1>把工廠流程，<br />變成可分析的工作現場。</h1>
+            <p>用節點梳理工序、機台、人力、品質與物料，從價值溪流找到真正的瓶頸。</p>
+          </div>
+          <div class="hero-stat">
+            <span>本機優先</span>
+            <strong>資料不離開這台電腦</strong>
+            <small>專案保存在瀏覽器 IndexedDB，也可隨時匯出 JSON 備份。</small>
+          </div>
+        </section>
+
+        <section class="project-section">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">PROJECT LIBRARY</span>
+              <h2>流程專案庫</h2>
+            </div>
+            <label class="search-box">
+              <span>搜尋</span>
+              <input id="project-search" type="search" placeholder="專案、產品或版本" />
+            </label>
+          </div>
+          <div id="project-grid" class="project-grid"></div>
+          <div id="empty-library" class="empty-library" hidden>
+            <span class="empty-icon">＋</span>
+            <h3>還沒有流程專案</h3>
+            <p>建立第一張價值溪流圖，或從既有 JSON 匯入。</p>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <section id="editor-view" class="view editor-view" hidden>
+      <header class="editor-topbar">
+        <button class="icon-button back-button" id="back-library-button" title="返回專案庫">←</button>
+        <div class="editor-brand">
+          <span class="brand-mark small">FM</span>
+          <div>
+            <strong id="editor-project-name">未命名流程</strong>
+            <span id="save-status">已保存</span>
+          </div>
+        </div>
+        <nav id="breadcrumbs" class="breadcrumbs"></nav>
+        <div class="topbar-spacer"></div>
+        <button class="icon-button" id="undo-button" title="復原 Ctrl+Z">↶</button>
+        <button class="icon-button" id="redo-button" title="重做 Ctrl+Y">↷</button>
+        <div class="popover-anchor">
+          <button class="button ghost" id="field-display-button">顯示欄位 ▾</button>
+          <div id="field-display-menu" class="popover field-menu" hidden></div>
+        </div>
+        <button class="button ghost" id="property-manager-button">屬性管理</button>
+        <button class="button secondary" id="export-button">匯出 JSON</button>
+        <button class="button primary compact" id="analyze-button">重新分析</button>
+      </header>
+
+      <div class="editor-shell">
+        <aside class="toolbox">
+          <div class="panel-title">
+            <span class="eyebrow">TOOLBOX</span>
+            <h2>流程元件</h2>
+          </div>
+          <button class="tool-card" data-add-node="process">
+            <span class="tool-icon process">P</span>
+            <span><strong>工序節點</strong><small>生產與加工站點</small></span>
+          </button>
+          <button class="tool-card" data-add-node="inspection">
+            <span class="tool-icon inspection">Q</span>
+            <span><strong>品質檢驗</strong><small>抽驗、全檢與管制點</small></span>
+          </button>
+          <button class="tool-card" data-add-node="inventory">
+            <span class="tool-icon inventory">I</span>
+            <span><strong>庫存節點</strong><small>原料、WIP 與成品</small></span>
+          </button>
+          <button class="tool-card" data-add-node="supplier">
+            <span class="tool-icon supplier">S</span>
+            <span><strong>供應來源</strong><small>供應商或上游流程</small></span>
+          </button>
+          <button class="tool-card" data-add-node="customer">
+            <span class="tool-icon customer">C</span>
+            <span><strong>客戶需求</strong><small>下游需求與交付</small></span>
+          </button>
+          <div class="tool-divider"></div>
+          <div class="tool-hint">
+            <strong>快速操作</strong>
+            <p>從卡片右側圓點拖曳到另一張卡片左側，即可建立連線。</p>
+          </div>
+          <button class="button secondary full" id="auto-layout-button">自動排列</button>
+          <button class="button ghost full" id="fit-view-button">適合畫面</button>
+          <button class="button ghost full" id="project-settings-button">專案參數</button>
+        </aside>
+
+        <main class="canvas-panel">
+          <div class="canvas-toolbar">
+            <span id="graph-title">主流程</span>
+            <div class="view-switch" aria-label="檢視模式">
+              <button class="view-switch-button active" data-view-mode="canvas">節點檢視</button>
+              <button class="view-switch-button" data-view-mode="table">表格檢視</button>
+            </div>
+            <div class="canvas-mode">
+              <button class="mode-button active" data-edge-type="sequence">順序</button>
+              <button class="mode-button" data-edge-type="parallel">平行</button>
+              <button class="mode-button" data-edge-type="condition">條件</button>
+              <button class="mode-button" data-edge-type="merge">匯流</button>
+              <button class="mode-button danger" data-edge-type="rework">返工</button>
+            </div>
+            <span class="zoom-label" id="zoom-label">100%</span>
+          </div>
+          <div id="canvas-viewport" class="canvas-viewport" tabindex="0">
+            <div id="canvas-world" class="canvas-world">
+              <svg id="edge-layer" class="edge-layer" aria-hidden="true">
+                <defs>
+                  <marker id="arrow-normal" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L9,3 z" fill="#718096"></path>
+                  </marker>
+                  <marker id="arrow-active" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L9,3 z" fill="#34d399"></path>
+                  </marker>
+                  <marker id="arrow-rework" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L9,3 z" fill="#fb7185"></path>
+                  </marker>
+                </defs>
+                <g id="edge-paths"></g>
+                <path id="draft-edge" class="draft-edge" d="" hidden></path>
+              </svg>
+              <div id="node-layer" class="node-layer"></div>
+              <svg id="edge-overlay-layer" class="edge-overlay-layer" aria-hidden="true">
+                <g id="edge-arrowheads"></g>
+              </svg>
+            </div>
+            <div id="selection-box" class="selection-box" hidden></div>
+            <div class="canvas-help">
+              <span>滾輪縮放</span>
+              <span>空白處拖曳平移</span>
+              <span>Shift 多選</span>
+            </div>
+            <canvas id="minimap" class="minimap" width="180" height="110"></canvas>
+          </div>
+          <div id="table-view" class="table-view" hidden>
+            <div class="table-scroll">
+              <table class="process-table">
+                <thead>
+                  <tr>
+                    <th class="tree-column">流程 / 子流程</th>
+                    <th>代碼</th>
+                    <th>負責單位</th>
+                    <th>週期時間</th>
+                    <th>產能</th>
+                    <th>人力</th>
+                    <th>良率</th>
+                    <th>品質</th>
+                    <th>物料</th>
+                    <th>狀態</th>
+                  </tr>
+                </thead>
+                <tbody id="process-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </main>
+
+        <aside class="inspector">
+          <div id="inspector-empty" class="inspector-empty">
+            <span class="inspector-empty-icon">◇</span>
+            <h3>選取工序或連線</h3>
+            <p>在畫布上選取項目後，可在這裡編輯完整製程資料。</p>
+          </div>
+          <div id="inspector-content" hidden></div>
+        </aside>
+      </div>
+
+      <footer class="analysis-dock">
+        <button class="dock-toggle" id="dock-toggle">分析摘要⌃</button>
+        <div id="metric-strip" class="metric-strip"></div>
+        <div class="dock-warning-summary" id="warning-summary"></div>
+        <div id="analysis-detail" class="analysis-detail" hidden>
+          <div>
+            <h3>流程警示</h3>
+            <div id="warning-list" class="warning-list"></div>
+          </div>
+          <div>
+            <h3>時間結構</h3>
+            <div id="time-bar" class="time-bar"></div>
+            <div id="time-legend" class="time-legend"></div>
+          </div>
+        </div>
+      </footer>
+    </section>
+
+    <dialog id="project-dialog" class="modal">
+      <form method="dialog" id="project-form">
+        <div class="modal-heading">
+          <span class="eyebrow">NEW PROJECT</span>
+          <h2>建立流程專案</h2>
+          <button class="icon-button modal-close" value="cancel" aria-label="關閉">×</button>
+        </div>
+        <label>專案名稱<input name="name" required maxlength="80" placeholder="例如：M-100 馬達組裝線" /></label>
+        <label>產品或料號<input name="product" maxlength="80" placeholder="例如：M-100" /></label>
+        <label>版本<input name="version" value="1.0" maxlength="20" /></label>
+        <div class="modal-actions">
+          <button class="button ghost" value="cancel">取消</button>
+          <button class="button primary" value="default">建立專案</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="edge-dialog" class="modal small-modal">
+      <form method="dialog" id="edge-form">
+        <div class="modal-heading">
+          <span class="eyebrow">EDGE SETTINGS</span>
+          <h2 id="edge-dialog-title">連線設定</h2>
+          <button class="icon-button modal-close" value="cancel" aria-label="關閉">×</button>
+        </div>
+        <div id="edge-fields"></div>
+        <div class="modal-actions">
+          <button class="button ghost" value="cancel">取消</button>
+          <button class="button primary" value="default">建立連線</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="property-dialog" class="modal property-modal">
+      <form method="dialog" id="property-editor-form">
+        <div class="modal-heading">
+          <span class="eyebrow">PROPERTY MANAGER</span>
+          <h2>共用屬性清單</h2>
+          <button class="icon-button modal-close" value="cancel" aria-label="關閉">×</button>
+        </div>
+        <div class="property-manager-layout">
+          <section class="property-list-panel">
+            <div class="property-list-toolbar">
+              <label>顯示
+                <select id="property-active-filter" name="activeFilter">
+                  <option value="active">啟用中</option>
+                  <option value="all">全部</option>
+                  <option value="inactive">已停用</option>
+                </select>
+              </label>
+              <button class="button secondary compact" type="button" data-property-action="new">新增屬性</button>
+            </div>
+            <div id="property-definition-list" class="property-definition-list"></div>
+          </section>
+
+          <section class="property-editor-panel">
+            <input type="hidden" name="definitionId" />
+            <div class="form-grid">
+              <label>名稱<input name="name" maxlength="80" placeholder="例如：優先級" /></label>
+              <label>Key<input name="key" maxlength="40" placeholder="priority" /></label>
+              <label class="span-2">描述<input name="description" maxlength="160" placeholder="欄位用途、填寫說明或資料來源" /></label>
+              <label>群組<input name="group" maxlength="40" value="custom" /></label>
+              <label>型別
+                <select name="type">
+                  <option value="text">文字</option>
+                  <option value="number">數字</option>
+                  <option value="date">日期</option>
+                  <option value="checkbox">勾選</option>
+                  <option value="select">單選</option>
+                  <option value="multi-select">多選</option>
+                  <option value="person">人員</option>
+                  <option value="url">網址</option>
+                  <option value="attachment">附件</option>
+                  <option value="formula">公式</option>
+                </select>
+              </label>
+              <label>預設值<input name="defaultValue" maxlength="120" /></label>
+              <label>單位<input name="unit" maxlength="30" placeholder="minute / 件 / %" /></label>
+              <label class="span-2">選項（每行一個）
+                <textarea name="options" placeholder="normal:一般&#10;urgent:急件"></textarea>
+              </label>
+              <label class="span-2">公式<input name="formula" maxlength="200" placeholder="cycleTime * demand" /></label>
+            </div>
+            <div class="property-display-options">
+              <label><input type="checkbox" name="required" /> 必填</label>
+              <label><input type="checkbox" name="displayCard" /> 卡片顯示</label>
+              <label><input type="checkbox" name="displayTable" checked /> 表格顯示</label>
+              <label><input type="checkbox" name="displayInspector" checked /> 編輯器顯示</label>
+            </div>
+            <div class="modal-actions property-actions">
+              <button class="button ghost" type="button" data-property-action="deactivate">停用</button>
+              <button class="button ghost" type="button" data-property-action="restore">恢復</button>
+              <button class="button secondary" value="cancel">關閉</button>
+              <button class="button primary" value="default">儲存屬性</button>
+            </div>
+
+            <section class="people-manager">
+              <div class="row-detail-heading">
+                <strong>人員清單</strong>
+                <button class="button secondary compact" type="button" data-property-action="add-person">新增人員</button>
+              </div>
+              <div id="property-people-list" class="property-people-list"></div>
+            </section>
+          </section>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
