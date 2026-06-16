@@ -2,7 +2,7 @@ const DATABASE_NAME = "factory-flow-master";
 const PROJECTS_STORE = "projects";
 const ATTACHMENTS_STORE = "attachments";
 const ATTACHMENTS_PROJECT_INDEX = "projectId";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_PROJECT_ATTACHMENT_BYTES = 250 * 1024 * 1024;
@@ -162,7 +162,7 @@ export function createIndexedDbAdapter(indexedDb = globalThis.indexedDB) {
       const database = await openDatabase(indexedDb);
       const transaction = database.transaction([PROJECTS_STORE, ATTACHMENTS_STORE], "readwrite");
       transaction.objectStore(PROJECTS_STORE).delete(id);
-      await deleteAttachmentsForProject(transaction.objectStore(ATTACHMENTS_STORE), id, keyRangeFor(indexedDb));
+      queueDeleteAttachmentsForProject(transaction.objectStore(ATTACHMENTS_STORE), id, keyRangeFor(indexedDb));
       await transactionDone(transaction);
     },
     async listAttachments(projectId) {
@@ -193,11 +193,12 @@ export function createIndexedDbAdapter(indexedDb = globalThis.indexedDB) {
       const attachmentStore = transaction.objectStore(ATTACHMENTS_STORE);
       const projectId = projectIdFromProject(project);
 
-      await deleteAttachmentsForProject(attachmentStore, projectId, keyRangeFor(indexedDb));
-      for (const attachment of attachments) {
-        attachmentStore.put(attachment);
-      }
-      transaction.objectStore(PROJECTS_STORE).put(project);
+      queueDeleteAttachmentsForProject(attachmentStore, projectId, keyRangeFor(indexedDb), () => {
+        for (const attachment of attachments) {
+          attachmentStore.put(attachment);
+        }
+        transaction.objectStore(PROJECTS_STORE).put(project);
+      });
       await transactionDone(transaction);
     }
   };
@@ -372,6 +373,11 @@ function openDatabase(indexedDb) {
       if (!database.objectStoreNames.contains(ATTACHMENTS_STORE)) {
         const attachmentStore = database.createObjectStore(ATTACHMENTS_STORE, { keyPath: "id" });
         attachmentStore.createIndex(ATTACHMENTS_PROJECT_INDEX, "projectId", { unique: false });
+      } else {
+        const attachmentStore = openRequest.transaction.objectStore(ATTACHMENTS_STORE);
+        if (!attachmentStore.indexNames.contains(ATTACHMENTS_PROJECT_INDEX)) {
+          attachmentStore.createIndex(ATTACHMENTS_PROJECT_INDEX, "projectId", { unique: false });
+        }
       }
     };
     openRequest.onsuccess = () => resolve(openRequest.result);
@@ -399,17 +405,24 @@ function keyRangeFor(indexedDb) {
 }
 
 async function getAttachmentsByProjectId(store, projectId, keyRange = globalThis.IDBKeyRange) {
-  if (keyRange && store.index) {
-    return request(store.index(ATTACHMENTS_PROJECT_INDEX).getAll(keyRange.only(projectId)));
-  }
-
-  const attachments = await request(store.getAll());
+  const attachments = await request(attachmentsByProjectRequest(store, projectId, keyRange));
   return attachments.filter((attachment) => attachment.projectId === projectId);
 }
 
-async function deleteAttachmentsForProject(store, projectId, keyRange = globalThis.IDBKeyRange) {
-  const attachments = await getAttachmentsByProjectId(store, projectId, keyRange);
-  for (const attachment of attachments) {
-    store.delete(attachment.id);
+function queueDeleteAttachmentsForProject(store, projectId, keyRange = globalThis.IDBKeyRange, afterDelete = () => {}) {
+  const readRequest = attachmentsByProjectRequest(store, projectId, keyRange);
+  readRequest.onsuccess = () => {
+    for (const attachment of readRequest.result.filter((item) => item.projectId === projectId)) {
+      store.delete(attachment.id);
+    }
+    afterDelete();
+  };
+}
+
+function attachmentsByProjectRequest(store, projectId, keyRange = globalThis.IDBKeyRange) {
+  if (keyRange && store.index) {
+    return store.index(ATTACHMENTS_PROJECT_INDEX).getAll(keyRange.only(projectId));
   }
+
+  return store.getAll();
 }

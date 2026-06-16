@@ -183,7 +183,7 @@ test("attachment records are cloned defensively while preserving immutable blob 
   assert.equal(stored.blob, blob);
 });
 
-test("indexeddb adapter upgrades to v2 and transactions project attachment bundles", async () => {
+test("indexeddb adapter upgrades to v3 and transactions project attachment bundles", async () => {
   const indexedDb = createFakeIndexedDb({ requireProjectIdIndex: true });
   const adapter = createIndexedDbAdapter(indexedDb);
   const repository = createProjectRepository(adapter);
@@ -210,7 +210,7 @@ test("indexeddb adapter upgrades to v2 and transactions project attachment bundl
     ]
   });
 
-  assert.deepEqual(indexedDb.openCalls, [{ name: "factory-flow-master", version: 2 }]);
+  assert.deepEqual(indexedDb.openCalls, [{ name: "factory-flow-master", version: 3 }]);
   assert.deepEqual(indexedDb.database.storeDefinitions.projects, { keyPath: "project.id", indexes: {} });
   assert.deepEqual(indexedDb.database.storeDefinitions.attachments, {
     keyPath: "id",
@@ -234,6 +234,50 @@ test("indexeddb adapter upgrades to v2 and transactions project attachment bundl
   await repository.deleteProject("project-1");
   assert.equal(await repository.getProject("project-1"), undefined);
   assert.deepEqual(await repository.listAttachments("project-1"), []);
+});
+
+test("indexeddb adapter repairs missing attachment projectId index during upgrade", async () => {
+  const indexedDb = createFakeIndexedDb({
+    existingStores: {
+      projects: { keyPath: "project.id", indexes: {} },
+      attachments: { keyPath: "id", indexes: {} }
+    }
+  });
+
+  await createIndexedDbAdapter(indexedDb).listProjects();
+
+  assert.deepEqual(indexedDb.openCalls, [{ name: "factory-flow-master", version: 3 }]);
+  assert.deepEqual(indexedDb.database.storeDefinitions.attachments.indexes, {
+    projectId: { keyPath: "projectId", options: { unique: false } }
+  });
+});
+
+test("indexeddb adapter rolls back replacement when a later write fails", async () => {
+  const indexedDb = createFakeIndexedDb({ requireProjectIdIndex: true });
+  const repository = createProjectRepository(createIndexedDbAdapter(indexedDb));
+  await repository.replaceProjectBundle({
+    project: attachmentProject(["existing"]),
+    attachments: [attachmentRecord({ id: "existing", name: "existing.txt" })]
+  });
+
+  indexedDb.database.failPutIds.add("bad-write");
+  await assert.rejects(
+    () =>
+      repository.replaceProjectBundle({
+        project: attachmentProject(["replacement", "bad-write"]),
+        attachments: [
+          attachmentRecord({ id: "replacement", name: "replacement.txt" }),
+          attachmentRecord({ id: "bad-write", name: "bad-write.txt" })
+        ]
+      }),
+    /forced put failure/i
+  );
+
+  assert.deepEqual(
+    (await repository.listAttachments("project-1")).map((item) => item.id),
+    ["existing"]
+  );
+  assert.deepEqual((await repository.getProject("project-1")).nodes[0].propertyValues.files, ["existing"]);
 });
 
 test("indexeddb adapter rejects unavailable indexedDB clearly", async () => {
@@ -290,6 +334,7 @@ function createFakeIndexedDb(options = {}) {
       const openRequest = {};
       queueMicrotask(() => {
         openRequest.result = database;
+        openRequest.transaction = new FakeTransaction(database, Object.keys(database.storeDefinitions), "versionchange");
         openRequest.onupgradeneeded?.();
         openRequest.onsuccess?.();
       });
@@ -302,8 +347,12 @@ class FakeDatabase {
   constructor(options) {
     this.options = options;
     this.indexReads = 0;
-    this.storeDefinitions = {};
+    this.failPutIds = new Set();
+    this.storeDefinitions = cloneStoreDefinitions(options.existingStores ?? {});
     this.storeData = {};
+    for (const name of Object.keys(this.storeDefinitions)) {
+      this.storeData[name] = new Map();
+    }
     this.objectStoreNames = {
       contains: (name) => Object.hasOwn(this.storeDefinitions, name)
     };
@@ -312,51 +361,129 @@ class FakeDatabase {
   createObjectStore(name, options) {
     this.storeDefinitions[name] = { keyPath: options.keyPath, indexes: {} };
     this.storeData[name] = new Map();
-    return new FakeObjectStore(this, name);
+    return new FakeObjectStore(this, name, null);
   }
 
-  transaction(storeNames) {
-    const transaction = new FakeTransaction(this, Array.isArray(storeNames) ? storeNames : [storeNames]);
-    queueMicrotask(() => transaction.complete());
+  transaction(storeNames, mode = "readonly") {
+    const transaction = new FakeTransaction(this, Array.isArray(storeNames) ? storeNames : [storeNames], mode);
     return transaction;
   }
 }
 
 class FakeTransaction {
-  constructor(database, storeNames) {
+  constructor(database, storeNames, mode) {
     this.database = database;
     this.storeNames = storeNames;
+    this.mode = mode;
     this.error = null;
-    this.completed = false;
+    this.active = true;
+    this.pendingRequests = 0;
+    this.finished = false;
     this.completeHandler = null;
+    this.errorHandler = null;
+    this.abortHandler = null;
+    this.stagedStoreData = new Map();
+    for (const name of storeNames) {
+      this.stagedStoreData.set(name, cloneDataMap(database.storeData[name] ?? new Map()));
+    }
+    queueMicrotask(() => {
+      this.active = false;
+      this.maybeComplete();
+    });
   }
 
   set oncomplete(handler) {
     this.completeHandler = handler;
-    if (this.completed && handler) {
-      queueMicrotask(handler);
-    }
   }
 
   get oncomplete() {
     return this.completeHandler;
   }
 
-  objectStore(name) {
-    assert.ok(this.storeNames.includes(name), `transaction did not include ${name}`);
-    return new FakeObjectStore(this.database, name);
+  set onerror(handler) {
+    this.errorHandler = handler;
   }
 
-  complete() {
-    this.completed = true;
+  get onerror() {
+    return this.errorHandler;
+  }
+
+  set onabort(handler) {
+    this.abortHandler = handler;
+  }
+
+  get onabort() {
+    return this.abortHandler;
+  }
+
+  objectStore(name) {
+    assert.ok(this.storeNames.includes(name), `transaction did not include ${name}`);
+    return new FakeObjectStore(this.database, name, this);
+  }
+
+  assertActive() {
+    if (!this.active || this.finished) {
+      throw new Error("TransactionInactiveError");
+    }
+  }
+
+  request(work) {
+    this.assertActive();
+    this.pendingRequests += 1;
+    const request = {};
+    queueMicrotask(() => {
+      if (this.finished) {
+        return;
+      }
+      this.active = true;
+      try {
+        request.result = work();
+        request.onsuccess?.();
+      } catch (error) {
+        request.error = error;
+        this.abort(error);
+        request.onerror?.();
+      } finally {
+        this.pendingRequests -= 1;
+        this.active = false;
+        this.maybeComplete();
+      }
+    });
+    return request;
+  }
+
+  maybeComplete() {
+    if (this.finished || this.active || this.pendingRequests > 0) {
+      return;
+    }
+    this.finished = true;
+    for (const [name, data] of this.stagedStoreData) {
+      if (this.mode === "readwrite" || this.mode === "versionchange") {
+        this.database.storeData[name] = data;
+      }
+    }
     this.completeHandler?.();
+  }
+
+  abort(error) {
+    if (this.finished) {
+      return;
+    }
+    this.finished = true;
+    this.error = error;
+    this.errorHandler?.();
+    this.abortHandler?.();
   }
 }
 
 class FakeObjectStore {
-  constructor(database, name) {
+  constructor(database, name, transaction) {
     this.database = database;
     this.name = name;
+    this.transaction = transaction;
+    this.indexNames = {
+      contains: (indexName) => Object.hasOwn(this.database.storeDefinitions[this.name].indexes, indexName)
+    };
   }
 
   createIndex(name, keyPath, options) {
@@ -367,10 +494,10 @@ class FakeObjectStore {
     assert.ok(Object.hasOwn(this.database.storeDefinitions[this.name].indexes, name));
     return {
       getAll: (range) => {
-        this.database.indexReads += 1;
-        return fakeRequest(
-          Array.from(this.database.storeData[this.name].values()).filter((record) => record.projectId === range.only)
-        );
+        return this.transaction.request(() => {
+          this.database.indexReads += 1;
+          return Array.from(this.data().values()).filter((record) => record.projectId === range.only);
+        });
       }
     };
   }
@@ -379,30 +506,51 @@ class FakeObjectStore {
     if (this.database.options.requireProjectIdIndex && this.name === "attachments") {
       throw new Error("attachments must be read through the projectId index");
     }
-    return fakeRequest(Array.from(this.database.storeData[this.name].values()));
+    return this.transaction.request(() => Array.from(this.data().values()));
   }
 
   get(id) {
-    return fakeRequest(this.database.storeData[this.name].get(id));
+    return this.transaction.request(() => this.data().get(id));
   }
 
   put(record) {
-    this.database.storeData[this.name].set(valueAtKeyPath(record, this.database.storeDefinitions[this.name].keyPath), record);
-    return fakeRequest(undefined);
+    return this.transaction.request(() => {
+      const id = valueAtKeyPath(record, this.database.storeDefinitions[this.name].keyPath);
+      if (this.database.failPutIds.has(id)) {
+        throw new Error(`forced put failure for ${id}`);
+      }
+      this.data().set(id, record);
+      return undefined;
+    });
   }
 
   delete(id) {
-    this.database.storeData[this.name].delete(id);
-    return fakeRequest(undefined);
+    return this.transaction.request(() => {
+      this.data().delete(id);
+      return undefined;
+    });
   }
-}
 
-function fakeRequest(result) {
-  const request = { result };
-  queueMicrotask(() => request.onsuccess?.());
-  return request;
+  data() {
+    return this.transaction?.stagedStoreData.get(this.name) ?? this.database.storeData[this.name];
+  }
 }
 
 function valueAtKeyPath(record, keyPath) {
   return keyPath.split(".").reduce((value, property) => value?.[property], record);
+}
+
+function cloneStoreDefinitions(definitions) {
+  const clone = {};
+  for (const [name, definition] of Object.entries(definitions)) {
+    clone[name] = {
+      keyPath: definition.keyPath,
+      indexes: { ...definition.indexes }
+    };
+  }
+  return clone;
+}
+
+function cloneDataMap(map) {
+  return new Map(Array.from(map, ([key, value]) => [key, value]));
 }
