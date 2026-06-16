@@ -243,6 +243,77 @@ test("inspector rejects a missing formula projection dependency", async () => {
   );
 });
 
+test("inspector render gate preserves an active field while its selected node changes", async () => {
+  const { inspectorRenderKey, shouldRenderInspector } =
+    await import("../features/inspector/index.js");
+  const previous = inspectorRenderKey({
+    project: projectFixture(),
+    currentGraphId: "main",
+    selectedNodeIds: new Set(["node-1"]),
+    selectedEdgeId: null
+  });
+  const nextProject = projectFixture();
+  nextProject.nodes[0].name = "Typed";
+  const next = inspectorRenderKey({
+    project: nextProject,
+    currentGraphId: "main",
+    selectedNodeIds: new Set(["node-1"]),
+    selectedEdgeId: null
+  });
+
+  assert.equal(shouldRenderInspector(previous, next, { name: "name" }), false);
+  assert.equal(shouldRenderInspector(previous, next, null), true);
+});
+
+test("inspector treats multi-select as empty and does not run node actions", async () => {
+  const { createInspectorFeature } = await import("../features/inspector/index.js");
+  const project = projectFixture();
+  project.nodes.push({
+    ...structuredClone(project.nodes[0]),
+    id: "node-2",
+    name: "Second",
+    position: { x: 20, y: 20 }
+  });
+  const content = fakeTarget();
+  const empty = fakeTarget();
+  let transactions = 0;
+  const feature = createInspectorFeature({
+    store: {
+      getState: () => ({
+        project,
+        currentGraphId: "main",
+        selectedNodeIds: new Set(["node-1", "node-2"]),
+        selectedEdgeId: null
+      }),
+      transact() { transactions++; },
+      updateEphemeral() {}
+    },
+    elements: {
+      "inspector-content": content,
+      "inspector-empty": empty
+    },
+    model: { removeNodes() {} },
+    domain: { projectNodeFields: () => ({}), evaluateFields: () => ({ values: {}, errors: {} }) }
+  });
+
+  feature.render();
+  assert.equal(empty.hidden, false);
+  assert.equal(content.hidden, true);
+  assert.equal(content.innerHTML, "");
+
+  feature.bind();
+  content.emit("click", {
+    target: {
+      closest(selector) {
+        return selector === "[data-inspector-action]"
+          ? { dataset: { inspectorAction: "delete-node" } }
+          : null;
+      }
+    }
+  });
+  assert.equal(transactions, 0);
+});
+
 test("analysis render writes all eight baseline metrics and time structure", async () => {
   const { createAnalysisFeature } = await import("../features/analysis/index.js");
   const elements = Object.fromEntries([
@@ -364,6 +435,119 @@ test("pointer viewport updates bypass the full render coordinator", async () => 
   assert.match(interactions, /applyViewport\(store\.getState\(\),elements\)/);
 });
 
+test("canvas pointermove pan and selection frames do not write ephemeral store state", async () => {
+  const { createCanvasInteractions } = await import("../features/canvas/interactions.js");
+  let updates = 0;
+  let state = {
+    project: projectFixture(),
+    currentGraphId: "main",
+    selectedNodeIds: new Set(),
+    selectedEdgeId: null,
+    viewport: { x: 0, y: 0, zoom: 1 },
+    edgeType: "sequence"
+  };
+  const viewport = fakeTarget();
+  viewport.clientWidth = 800;
+  viewport.clientHeight = 600;
+  viewport.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 });
+  viewport.focus = () => {};
+  const selectionBox = fakeTarget();
+  selectionBox.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
+  const interactions = createCanvasInteractions({
+    store: {
+      getState: () => structuredClone(state),
+      updateEphemeral(patch) {
+        updates++;
+        state = { ...state, ...patch };
+      }
+    },
+    elements: {
+      "canvas-viewport": viewport,
+      "canvas-world": fakeTarget(),
+      "zoom-label": fakeTarget(),
+      "selection-box": selectionBox,
+      "node-layer": { children: [] },
+      "draft-edge": fakeTarget()
+    }
+  });
+
+  interactions.startCanvasPointer({
+    clientX: 10,
+    clientY: 10,
+    shiftKey: false,
+    target: { closest: () => null }
+  });
+  updates = 0;
+  interactions.handleGlobalPointerMove({ clientX: 20, clientY: 30 });
+  assert.equal(updates, 0);
+
+  interactions.handleGlobalPointerUp({ clientX: 20, clientY: 30 });
+  interactions.startCanvasPointer({
+    clientX: 10,
+    clientY: 10,
+    shiftKey: true,
+    target: { closest: () => null }
+  });
+  updates = 0;
+  interactions.handleGlobalPointerMove({ clientX: 40, clientY: 50 });
+  assert.equal(updates, 0);
+});
+
+test("view mode buttons are bound by one feature only", async () => {
+  const { createCanvasFeature } = await import("../features/canvas/index.js");
+  const { createTableFeature } = await import("../features/table/index.js");
+  const button = fakeTarget();
+  button.dataset = { viewMode: "table" };
+  let updates = 0;
+  const state = {
+    project: projectFixture(),
+    currentGraphId: "main",
+    selectedNodeIds: new Set(),
+    selectedEdgeId: null,
+    viewMode: "canvas",
+    edgeType: "sequence",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    expandedTableNodes: new Set(),
+    expandedDetails: new Map()
+  };
+  const store = {
+    getState: () => state,
+    updateEphemeral() { updates++; }
+  };
+  const documentRef = {
+    querySelectorAll: (selector) => selector === "[data-view-mode]" ? [button] : [],
+    querySelector: () => fakeTarget()
+  };
+  const canvasFeature = createCanvasFeature({
+    store,
+    elements: canvasElements(),
+    model: {},
+    geometry: {},
+    domain: { evaluateFields: () => ({ values: {}, errors: {} }) },
+    document: documentRef,
+    window: fakeWindow()
+  });
+  const tableFeature = createTableFeature({
+    store,
+    elements: { "process-table-body": fakeTarget() },
+    domain: { buildTableRows: () => [] },
+    document: documentRef
+  });
+  canvasFeature.bind();
+  tableFeature.bind();
+
+  button.emit("click", { target: button });
+  assert.equal(updates, 1);
+});
+
+test("app render coordinator avoids full project stringify and preserves bfcache pagehide", async () => {
+  const app = await source("app.js");
+  assert.doesNotMatch(app, /project:\s*state\.project/);
+  assert.doesNotMatch(app, /projects:\s*state\.projects/);
+  assert.match(app, /if\s*\(\s*event\.persisted\s*\)\s*return/);
+  assert.doesNotMatch(app, /pagehide[\s\S]*once:\s*true/);
+});
+
 function fakeTarget() {
   const listeners = new Map();
   return {
@@ -373,9 +557,50 @@ function fakeTarget() {
     textContent: "",
     style: {},
     classList: { add() {}, remove() {}, toggle() {} },
-    addEventListener(type, listener) { listeners.set(type, listener); },
-    emit(type, event) { return listeners.get(type)?.(event); },
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(listener);
+    },
+    emit(type, event) {
+      return listeners.get(type)?.map((listener) => listener(event));
+    },
     querySelectorAll() { return []; }
+  };
+}
+
+function fakeWindow() {
+  return {
+    addEventListener() {},
+    prompt: () => null,
+    confirm: () => true,
+    queueMicrotask: (callback) => callback()
+  };
+}
+
+function canvasElements() {
+  return {
+    breadcrumbs: fakeTarget(),
+    "field-display-menu": fakeTarget(),
+    "node-layer": fakeTarget(),
+    "edge-paths": fakeTarget(),
+    "edge-arrowheads": fakeTarget(),
+    "canvas-world": fakeTarget(),
+    "canvas-viewport": fakeTarget(),
+    "table-view": fakeTarget(),
+    "zoom-label": fakeTarget(),
+    minimap: { getContext: () => null },
+    "auto-layout-button": fakeTarget(),
+    "fit-view-button": fakeTarget(),
+    "project-settings-button": fakeTarget(),
+    "field-display-button": fakeTarget(),
+    "edge-form": fakeTarget(),
+    "edge-overlay-layer": fakeTarget(),
+    "draft-edge": fakeTarget(),
+    "undo-button": fakeTarget(),
+    "redo-button": fakeTarget(),
+    "editor-view": fakeTarget(),
+    "selection-box": fakeTarget(),
+    "graph-title": fakeTarget()
   };
 }
 

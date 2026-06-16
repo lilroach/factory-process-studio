@@ -3,7 +3,8 @@ import { edgeInspectorTemplate, nodeInspectorTemplate } from "./templates.js";
 
 export function createInspectorFeature({
   store, elements = {}, model = {}, domain = {}, toast = () => {},
-  schedule = setTimeout, cancel = clearTimeout, window: host = globalThis
+  schedule = setTimeout, cancel = clearTimeout, window: host = globalThis,
+  document: documentRef = globalThis.document
 } = {}) {
   if (typeof domain.projectNodeFields !== "function") {
     throw new TypeError("projectNodeFields must be a function");
@@ -13,9 +14,16 @@ export function createInspectorFeature({
   }
   const controller = new AbortController();
   let timer = null;
+  let lastRenderKey = null;
   function render(state = store?.getState?.()) {
     if (!state || !elements["inspector-content"]) return;
-    const node = selectedNode(state), edge = selectedEdge(state);
+    const nextKey = inspectorRenderKey(state);
+    if (!shouldRenderInspector(lastRenderKey, nextKey, activeFieldDescriptor(documentRef))) {
+      lastRenderKey = nextKey;
+      return;
+    }
+    lastRenderKey = nextKey;
+    const node = selectedNodeStrict(state), edge = selectedEdgeStrict(state);
     elements["inspector-empty"].hidden = Boolean(node || edge);
     elements["inspector-content"].hidden = !node && !edge;
     elements["inspector-content"].innerHTML = node
@@ -38,7 +46,7 @@ export function createInspectorFeature({
   }
   function handleInspectorInput(event) {
     const input = event.target, state = store.getState();
-    const node = selectedNode(state), edge = selectedEdge(state);
+    const node = selectedNodeStrict(state), edge = selectedEdgeStrict(state);
     if (!node && !edge) return;
     if (input.dataset.propertyId && node) {
       const definition = state.project.propertyDefinitions.find((item) => item.id === input.dataset.propertyId && !item.system);
@@ -66,7 +74,7 @@ export function createInspectorFeature({
   function handleInspectorAction(event) {
     const button = event.target.closest("[data-inspector-action]");
     if (!button) return;
-    const state = store.getState(), node = selectedNode(state), edge = selectedEdge(state);
+    const state = store.getState(), node = selectedNodeStrict(state), edge = selectedEdgeStrict(state);
     const action = button.dataset.inspectorAction;
     if (action === "delete-node" && node) {
       if (node.subflowId && !host.confirm?.("刪除此節點也會刪除其子流程，確定繼續？")) return;
@@ -129,6 +137,50 @@ export function createInspectorFeature({
     elements["inspector-content"]?.addEventListener("click",handleInspectorAction,{signal:controller.signal});
   }
   return {bind,render,destroy(){controller.abort();cancel(timer);}};
+}
+
+export function inspectorRenderKey(state) {
+  const node = selectedNodeStrict(state), edge = selectedEdgeStrict(state);
+  const definitions = JSON.stringify(state.project?.propertyDefinitions || []);
+  if (node) return {
+    target: `node:${node.id}`,
+    definitions,
+    key: `node:${node.id}:${definitions}:${JSON.stringify(node)}`
+  };
+  if (edge) return {
+    target: `edge:${edge.id}`,
+    definitions,
+    key: `edge:${edge.id}:${definitions}:${JSON.stringify(edge)}`
+  };
+  return { target: "empty", definitions, key: `empty:${definitions}` };
+}
+
+export function shouldRenderInspector(previous, next, activeDescriptor) {
+  if (!previous) return true;
+  if (previous.key === next.key) return false;
+  return !(activeDescriptor && previous.target === next.target &&
+    previous.definitions === next.definitions);
+}
+
+function selectedNodeStrict(state) {
+  if (state.selectedNodeIds?.size !== 1) return null;
+  return selectedNode(state);
+}
+
+function selectedEdgeStrict(state) {
+  if (state.selectedNodeIds?.size) return null;
+  return selectedEdge(state);
+}
+
+function activeFieldDescriptor(documentRef) {
+  const element = documentRef?.activeElement;
+  if (!element?.closest?.("#inspector-content")) return null;
+  return {
+    name: element.name || "",
+    propertyId: element.dataset?.propertyId || "",
+    materialKey: element.dataset?.materialKey || "",
+    qualityKey: element.dataset?.qualityKey || ""
+  };
 }
 
 function nestedChange(object,path,value) {

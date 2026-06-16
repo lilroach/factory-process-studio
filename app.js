@@ -64,21 +64,24 @@ export async function initialize({
     const saveFailed = state.saveStatus === "error" && lastSaveStatus !== "error";
     lastGraphId = state.currentGraphId;
     lastSaveStatus = state.saveStatus;
-    const renderKey = JSON.stringify({
-      project: state.project,
-      projects: state.projects,
-      currentGraphId: state.currentGraphId,
-      selectedNodeIds: [...state.selectedNodeIds],
-      selectedEdgeId: state.selectedEdgeId,
-      edgeType: state.edgeType,
-      viewMode: state.viewMode,
-      expandedTableNodes: [...state.expandedTableNodes],
-      expandedDetails: [...state.expandedDetails],
-      historyLength: state.history.length,
-      futureLength: state.future.length,
-      dirty: state.dirty,
-      saveStatus: state.saveStatus
-    });
+    const renderKey = [
+      state.project?.project?.id || "",
+      state.project?.project?.name || "",
+      state.projects.map((item) => `${item.project.id}:${item.updatedAt}`).join(","),
+      state.currentGraphId,
+      [...state.selectedNodeIds].join(","),
+      state.selectedEdgeId || "",
+      state.edgeType,
+      state.viewMode,
+      [...state.expandedTableNodes].join(","),
+      [...state.expandedDetails].map(([id, detail]) => `${id}:${detail}`).join(","),
+      state.history.length,
+      state.future.length,
+      state.dirty,
+      state.saveStatus,
+      state.revision,
+      state.saveSession
+    ].join("|");
     if (renderKey === lastRenderKey) return;
     lastRenderKey = renderKey;
     const editing = Boolean(state.project);
@@ -107,10 +110,11 @@ export async function initialize({
     event.preventDefault();
     event.returnValue = "";
   });
-  windowRef.addEventListener("pagehide", () => {
+  windowRef.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
     unsubscribe();
     for (const feature of features) feature.destroy();
-  }, { once: true });
+  });
 
   renderAll(store.getState());
   await libraryFeature.refresh();

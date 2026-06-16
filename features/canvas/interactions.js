@@ -10,6 +10,7 @@ export function createCanvasInteractions({
   document: documentRef = globalThis.document, window: windowRef = globalThis.window
 } = {}) {
   const controller=new AbortController();
+  const frame={drag:null,pan:null,connection:null,selection:null,viewport:null};
   const on=(target,type,listener,options={})=>target?.addEventListener?.(type,listener,{...options,signal:controller.signal});
   const screenToWorld=(x,y,state)=>{const rect=elements["canvas-viewport"].getBoundingClientRect();
     return{x:(x-rect.left-state.viewport.x)/state.viewport.zoom,y:(y-rect.top-state.viewport.y)/state.viewport.zoom};};
@@ -21,7 +22,7 @@ export function createCanvasInteractions({
       event.preventDefault();
       const node=state.project.nodes.find((item)=>item.id===nodeId);
       const fixed=getPortCenter(nodeId,"output",state,elements,geometry)||fallbackPortCenter(node,"output",state);
-      store.updateEphemeral({connection:{mode:"create",source:nodeId,fixed}});
+      frame.connection={mode:"create",source:nodeId,fixed};
       elements["canvas-viewport"].classList.add("connecting"); return;
     }
     if(!event.target.closest(".node-header"))return;
@@ -32,7 +33,8 @@ export function createCanvasInteractions({
     const point=screenToWorld(event.clientX,event.clientY,state);
     const origins=[...selected].map((id)=>{const node=state.project.nodes.find((item)=>item.id===id);
       return{id,x:node.position.x,y:node.position.y};});
-    store.updateEphemeral({selectedNodeIds:selected,selectedEdgeId:null,drag:{start:point,origins,changed:false}});
+    frame.drag={start:point,origins,changed:false};
+    store.updateEphemeral({selectedNodeIds:selected,selectedEdgeId:null});
   }
   function startEdgeHandlePointer(event) {
     const handle=event.target.closest(".edge-handle"); if(!handle || event.button!==0)return;
@@ -41,7 +43,7 @@ export function createCanvasInteractions({
     const endpoint=handle.dataset.edgeEndpoint,fixedNodeId=endpoint==="source"?edge.target:edge.source;
     const portType=endpoint==="source"?"input":"output",node=state.project.nodes.find((item)=>item.id===fixedNodeId);
     const fixed=getPortCenter(fixedNodeId,portType,state,elements,geometry)||fallbackPortCenter(node,portType,state);
-    store.updateEphemeral({connection:{mode:endpoint==="source"?"reconnect-source":"reconnect-target",edgeId:edge.id,endpoint,fixed}});
+    frame.connection={mode:endpoint==="source"?"reconnect-source":"reconnect-target",edgeId:edge.id,endpoint,fixed};
     elements["canvas-viewport"].classList.add("connecting");
   }
   function handleNodeLayerClick(event) {
@@ -50,7 +52,7 @@ export function createCanvasInteractions({
     if(action==="create-subflow"){try{store.transact("建立子流程",(draft)=>model.createSubflow(draft,nodeId));}catch(error){toast(error.message,"error");}return;}
     if(action==="open-subflow"){const node=state.project.nodes.find((item)=>item.id===nodeId);
       store.updateEphemeral({currentGraphId:node.subflowId,selectedNodeIds:new Set(),selectedEdgeId:null,viewport:{x:40,y:30,zoom:1}});return;}
-    if(event.target.matches(".port.input") && state.connection){beginEdgeCreation(state.connection.source,nodeId);return;}
+    if(event.target.matches(".port.input") && frame.connection){beginEdgeCreation(frame.connection.source,nodeId);return;}
     if(!event.target.matches(".port")){const selected=event.shiftKey?new Set(state.selectedNodeIds):new Set();
       selected.add(nodeId);store.updateEphemeral({selectedNodeIds:selected,selectedEdgeId:null});}
   }
@@ -62,39 +64,40 @@ export function createCanvasInteractions({
     if(event.target.closest(".node-card")||event.target.closest("[data-edge-id]"))return;
     elements["canvas-viewport"].focus();const start={x:event.clientX,y:event.clientY};
     const patch={selectedNodeIds:new Set(),selectedEdgeId:null};
-    if(event.shiftKey){patch.selection={start,current:start};elements["selection-box"].hidden=false;}
-    else{patch.pan={start,origin:{...store.getState().viewport}};elements["canvas-viewport"].classList.add("panning");}
+    if(event.shiftKey){frame.selection={start,current:start};elements["selection-box"].hidden=false;}
+    else{frame.pan={start,origin:{...store.getState().viewport}};elements["canvas-viewport"].classList.add("panning");}
     store.updateEphemeral(patch);
   }
   function handleGlobalPointerMove(event) {
     const state=store.getState();
-    if(state.drag){const point=screenToWorld(event.clientX,event.clientY,state),dx=point.x-state.drag.start.x,dy=point.y-state.drag.start.y;
-      for(const origin of state.drag.origins){const card=findNodeCard(origin.id,elements);if(!card)continue;
+    if(frame.drag){const point=screenToWorld(event.clientX,event.clientY,state),dx=point.x-frame.drag.start.x,dy=point.y-frame.drag.start.y;
+      for(const origin of frame.drag.origins){const card=findNodeCard(origin.id,elements);if(!card)continue;
         card.style.left=`${Math.round(origin.x+dx)}px`;card.style.top=`${Math.round(origin.y+dy)}px`;}
       redrawEdgesFromDom(state,elements,geometry);
-      store.updateEphemeral({drag:{...state.drag,changed:Math.abs(dx)>1||Math.abs(dy)>1,delta:{dx,dy}}});return;}
-    if(state.pan){store.updateEphemeral({viewport:{...state.viewport,
-      x:state.pan.origin.x+event.clientX-state.pan.start.x,y:state.pan.origin.y+event.clientY-state.pan.start.y}});
-      applyViewport(store.getState(),elements);return;}
-    if(state.connection){const pointer=screenToWorld(event.clientX,event.clientY,state);
-      const edge=state.connection.edgeId?state.project.edges.find((item)=>item.id===state.connection.edgeId):null;
-      const path=state.connection.mode==="reconnect-source"?edgePath(pointer,state.connection.fixed,edge?.type==="rework"):
-        edgePath(state.connection.fixed,pointer,edge?.type==="rework");
+      frame.drag={...frame.drag,changed:Math.abs(dx)>1||Math.abs(dy)>1,delta:{dx,dy}};return;}
+    if(frame.pan){frame.viewport={...state.viewport,
+      x:frame.pan.origin.x+event.clientX-frame.pan.start.x,y:frame.pan.origin.y+event.clientY-frame.pan.start.y};
+      applyViewport({...state,viewport:frame.viewport},elements);return;}
+    if(frame.connection){const pointer=screenToWorld(event.clientX,event.clientY,state);
+      const edge=frame.connection.edgeId?state.project.edges.find((item)=>item.id===frame.connection.edgeId):null;
+      const path=frame.connection.mode==="reconnect-source"?edgePath(pointer,frame.connection.fixed,edge?.type==="rework"):
+        edgePath(frame.connection.fixed,pointer,edge?.type==="rework");
       elements["draft-edge"].setAttribute("d",path);elements["draft-edge"].hidden=false;return;}
-    if(state.selection){store.updateEphemeral({selection:{...state.selection,current:{x:event.clientX,y:event.clientY}}});
-      drawSelectionBox({...state,selection:{...state.selection,current:{x:event.clientX,y:event.clientY}}});}
+    if(frame.selection){frame.selection={...frame.selection,current:{x:event.clientX,y:event.clientY}};
+      drawSelectionBox(frame.selection);}
   }
   function handleGlobalPointerUp(event) {
     const state=store.getState();
-    if(state.drag){if(state.drag.changed){const positions=state.drag.origins.map((origin)=>{
+    if(frame.drag){if(frame.drag.changed){const positions=frame.drag.origins.map((origin)=>{
       const card=findNodeCard(origin.id,elements);return[idOr(origin.id),{x:parseFloat(card.style.left),y:parseFloat(card.style.top)}];});
       store.transact("移動工序",(draft)=>{let next=draft;for(const[id,position]of positions)next=model.updateNode(next,id,{position});return next;});}
-      store.updateEphemeral({drag:null});}
-    if(state.pan){store.updateEphemeral({pan:null});elements["canvas-viewport"].classList.remove("panning");}
-    if(state.connection)completeConnection(event,state.connection);
-    if(state.selection){completeSelection();store.updateEphemeral({selection:null});elements["selection-box"].hidden=true;}
+      frame.drag=null;}
+    if(frame.pan){if(frame.viewport)store.updateEphemeral({viewport:frame.viewport});
+      frame.pan=null;frame.viewport=null;elements["canvas-viewport"].classList.remove("panning");}
+    if(frame.connection)completeConnection(event,frame.connection);
+    if(frame.selection){completeSelection();frame.selection=null;elements["selection-box"].hidden=true;}
   }
-  function completeConnection(event,connection=store.getState().connection) {
+  function completeConnection(event,connection=frame.connection) {
     const hit=documentRef?.elementFromPoint?.(event.clientX,event.clientY),card=hit?.closest(".node-card");
     const expected=connection.mode==="reconnect-source"?hit?.closest(".port.output"):hit?.closest(".port.input");
     cancelConnection();if(!card||!expected)return;
@@ -106,7 +109,7 @@ export function createCanvasInteractions({
     store.transact("重新連線",(draft)=>model.reconnectEdge(draft,edgeId,endpoint,nodeId));
   }
   function cancelConnection() {
-    store.updateEphemeral({connection:null});elements["draft-edge"].hidden=true;
+    frame.connection=null;elements["draft-edge"].hidden=true;
     elements["canvas-viewport"].classList.remove("connecting");
   }
   function beginEdgeCreation(source,target) {
@@ -130,8 +133,8 @@ export function createCanvasInteractions({
     const state=store.getState();try{store.transact("建立連線",(draft)=>model.addEdge(draft,state.currentGraphId,{...state.pendingEdge,...extra}));
       store.updateEphemeral({pendingEdge:null});}catch(error){toast(error.message,"error");}
   }
-  function drawSelectionBox(state=store.getState()) {
-    const rect=elements["canvas-viewport"].getBoundingClientRect(),a=state.selection.start,b=state.selection.current;
+  function drawSelectionBox(selection=frame.selection) {
+    const rect=elements["canvas-viewport"].getBoundingClientRect(),a=selection.start,b=selection.current;
     Object.assign(elements["selection-box"].style,{left:`${Math.min(a.x,b.x)-rect.left}px`,top:`${Math.min(a.y,b.y)-rect.top}px`,
       width:`${Math.abs(b.x-a.x)}px`,height:`${Math.abs(b.y-a.y)}px`});
   }
@@ -169,7 +172,7 @@ export function createCanvasInteractions({
   }
   function handleKeyboard(event) {
     if(elements["editor-view"]?.hidden)return;const state=store.getState(),key=event.key.toLowerCase();
-    if(event.key==="Escape"&&state.connection){event.preventDefault();cancelConnection();return;}
+    if(event.key==="Escape"&&frame.connection){event.preventDefault();cancelConnection();return;}
     if(event.target?.matches?.("input,textarea,select"))return;
     if((event.ctrlKey||event.metaKey)&&key==="z"){event.preventDefault();event.shiftKey?store.redo():store.undo();}
     else if((event.ctrlKey||event.metaKey)&&key==="y"){event.preventDefault();store.redo();}

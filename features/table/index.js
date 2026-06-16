@@ -3,7 +3,7 @@ import { escapeAttribute, escapeHtml, formatNumber, statusLabel } from "../../ui
 const NODE_MARKS = { process: "P", inspection: "Q", inventory: "I", supplier: "S", customer: "C" };
 
 export function createTableFeature({
-  store, elements = {}, domain = {}, document: documentRef = globalThis.document
+  store, elements = {}, domain = {}
 } = {}) {
   const controller = new AbortController();
 
@@ -49,9 +49,6 @@ export function createTableFeature({
 
   function bind() {
     elements["process-table-body"]?.addEventListener("click", handleTableClick, { signal: controller.signal });
-    documentRef?.querySelectorAll?.("[data-view-mode]").forEach((button) =>
-      button.addEventListener("click", () => store.updateEphemeral({ viewMode: button.dataset.viewMode }),
-        { signal: controller.signal }));
   }
   return { bind, render, destroy: () => controller.abort() };
 }
