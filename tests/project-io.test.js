@@ -47,6 +47,19 @@ test("rejects attachment size mismatches before repository writes", async () => 
   );
 });
 
+test("rejects unsupported bundle versions and duplicate attachment ids", async () => {
+  const future = await bundleFixture();
+  future.bundleVersion = 99;
+  await assert.rejects(() => deserializeProjectBundle(JSON.stringify(future)), /bundle.*version|版本/i);
+
+  const duplicate = await bundleFixture();
+  duplicate.attachments.push({
+    ...duplicate.attachments[0],
+    name: "duplicate.txt"
+  });
+  await assert.rejects(() => deserializeProjectBundle(JSON.stringify(duplicate)), /duplicate|重複/i);
+});
+
 test("rejects invalid project schema and property values through model validation", async () => {
   const future = await bundleFixture();
   future.project.schemaVersion = 99;

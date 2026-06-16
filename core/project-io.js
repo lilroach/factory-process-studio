@@ -33,6 +33,9 @@ export async function deserializeProjectBundle(text) {
   const bundle = isBundleJson(value)
     ? value
     : { bundleVersion: BUNDLE_VERSION, project: value, attachments: [] };
+  if (bundle.bundleVersion !== BUNDLE_VERSION) {
+    throw new Error(`Unsupported project bundle version: ${bundle.bundleVersion ?? "unknown"}`);
+  }
   if (!Array.isArray(bundle.attachments)) {
     throw new Error("Project bundle attachments must be an array");
   }
@@ -40,8 +43,14 @@ export async function deserializeProjectBundle(text) {
   const project = deserializeProject(JSON.stringify(bundle.project));
   const projectId = project.project.id;
   const attachments = [];
+  const attachmentIds = new Set();
   for (const [index, attachment] of bundle.attachments.entries()) {
-    attachments.push(deserializeAttachment(attachment, index, projectId));
+    const record = deserializeAttachment(attachment, index, projectId);
+    if (attachmentIds.has(record.id)) {
+      throw new Error(`attachments[${index}].id must be unique; duplicate ID: ${record.id}`);
+    }
+    attachmentIds.add(record.id);
+    attachments.push(record);
   }
 
   return { project, attachments };
