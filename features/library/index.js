@@ -1,4 +1,12 @@
 import { escapeAttribute, escapeHtml, sanitizeFilename } from "../../ui/format.js";
+import {
+  deserializeProjectBundle,
+  estimateProjectBundleBytes,
+  prepareImportedCopy,
+  serializeProjectBundle
+} from "../../core/project-io.js";
+
+const LARGE_BACKUP_WARNING_BYTES = 20 * 1024 * 1024;
 
 export function createLibraryFeature({
   store,
@@ -113,15 +121,28 @@ export function createLibraryFeature({
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const project = model.deserializeProject(await file.text());
-      const existing = await repository.getProject(project.project.id);
-      if (existing && !host.confirm?.(`專案「${project.project.name}」已存在，是否覆蓋？`)) {
-        project.project.id = crypto.randomUUID();
-        project.project.name += " - 匯入";
+      let bundle = await deserializeProjectBundle(await file.text());
+      const existing = await repository.getProject(bundle.project.project.id);
+      if (existing) {
+        const choice = host.prompt?.(
+          [
+            `專案「${bundle.project.project.name}」已存在。`,
+            `本機更新時間：${formatTimestamp(existing.updatedAt || existing.project?.lastOpenedAt)}`,
+            `匯入更新時間：${formatTimestamp(bundle.project.updatedAt || bundle.project.project?.lastOpenedAt)}`,
+            "輸入 replace 覆蓋，或 copy 另存副本"
+          ].join("\n"),
+          "replace"
+        );
+        if (choice === "copy") {
+          bundle = prepareImportedCopy(bundle);
+        } else if (choice !== "replace") {
+          toast("已取消匯入");
+          return;
+        }
       }
-      await repository.saveProject(project);
+      await repository.replaceProjectBundle(bundle);
       await refresh();
-      toast("JSON 專案已匯入");
+      toast("完整備份已匯入");
     } catch (error) {
       toast(`匯入失敗：${error.message}`, "error");
     } finally {
@@ -129,16 +150,24 @@ export function createLibraryFeature({
     }
   }
 
-  function exportProject() {
+  async function exportProject() {
     const project = store.getState().project;
     if (!project) return;
-    const blob = new Blob([model.serializeProject(project)], { type: "application/json" });
+    const attachments = await repository.listAttachments(project.project.id);
+    const estimatedBytes = estimateProjectBundleBytes(project, attachments);
+    if (
+      estimatedBytes > LARGE_BACKUP_WARNING_BYTES &&
+      !host.confirm?.(`完整備份約 ${formatMegabytes(estimatedBytes)} MB，是否繼續匯出？`)
+    ) {
+      return;
+    }
+    const blob = new Blob([await serializeProjectBundle({ project, attachments })], { type: "application/json" });
     const link = documentRef.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = `${sanitizeFilename(project.project.name)}.vsm.json`;
     link.click();
     URL.revokeObjectURL(link.href);
-    toast("已匯出完整 JSON 專案");
+    toast("已匯出完整備份");
   }
 
   function bind() {
@@ -155,5 +184,15 @@ export function createLibraryFeature({
     on(elements["export-button"], "click", exportProject);
   }
 
-  return { bind, render, destroy: () => controller.abort(), refresh, open, leave };
+  return { bind, render, destroy: () => controller.abort(), refresh, open, leave, importFile, exportProject };
+}
+
+function formatTimestamp(value) {
+  if (!value) return "未知";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
+}
+
+function formatMegabytes(bytes) {
+  return (bytes / 1024 / 1024).toFixed(1);
 }
