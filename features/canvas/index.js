@@ -2,7 +2,7 @@ import { currentEdges, currentGraph, currentNodes } from "../../editor/selectors
 import { clamp, escapeAttribute, escapeHtml } from "../../ui/format.js";
 import { createCanvasInteractions } from "./interactions.js";
 import {
-  applyViewport, customDefinitions, FIELD_OPTIONS, NODE_LABELS, nodeHeight, renderCanvas
+  applyViewport, NODE_LABELS, nodeHeight, renderCanvas
 } from "./render.js";
 
 export function createCanvasFeature(dependencies = {}) {
@@ -31,8 +31,11 @@ export function createCanvasFeature(dependencies = {}) {
   }
   function renderFieldMenu(state) {
     const selected=new Set(state.project.displayPreferences.fields || []);
-    const custom=customDefinitions(state.project).map((definition)=>[`custom:${definition.key}`,definition.label]);
-    elements["field-display-menu"].innerHTML=[...FIELD_OPTIONS,...custom].map(([key,label])=>
+    const fields=(state.project.propertyDefinitions || [])
+      .filter((definition)=>definition.active !== false)
+      .sort((a,b)=>(a.order || 0)-(b.order || 0))
+      .map((definition)=>[definition.id,definition.name || definition.key]);
+    elements["field-display-menu"].innerHTML=fields.map(([key,label])=>
       `<label><input type="checkbox" value="${escapeAttribute(key)}" ${selected.has(key)?"checked":""}>${escapeHtml(label)}</label>`).join("");
   }
   function setViewMode(mode,update=true,state=store.getState()) {

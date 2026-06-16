@@ -127,8 +127,11 @@ test("app repository wiring includes complete backup attachment methods", async 
     "getProject",
     "saveProject",
     "deleteProject",
+    "getAttachment",
+    "saveAttachment",
     "listAttachments",
-    "replaceProjectBundle"
+    "replaceProjectBundle",
+    "deleteUnreferencedAttachments"
   ]) {
     assert.equal(typeof storage[method], "function", `storage must export ${method}`);
     assert.match(

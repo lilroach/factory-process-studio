@@ -1409,6 +1409,40 @@ button {
   cursor: pointer;
 }
 
+.attachment-control {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.attachment-list {
+  display: grid;
+  gap: 6px;
+}
+
+.attachment-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: #0b1320;
+  color: #cbd5e1;
+  font-size: 10px;
+}
+
+.attachment-chip button {
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 9px;
+}
+
 .analysis-dock {
   position: relative;
   z-index: 15;

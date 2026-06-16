@@ -1,13 +1,5 @@
 import { currentEdges, currentGraph, currentNodes } from "../../editor/selectors.js";
-import {
-  displayValue, edgeDisplayLabel, escapeAttribute, escapeHtml, formatNumber
-} from "../../ui/format.js";
-
-export const FIELD_OPTIONS = [
-  ["cycleTime","週期時間"],["changeoverTime","換線時間"],["waitTime","等待時間"],
-  ["wip","在製品"],["yieldRate","良率"],["effectiveCapacity","有效產能"],
-  ["machine","機台"],["labor","人力"],["quality","品質"],["materials","物料耗材"]
-];
+import { displayValue, edgeDisplayLabel, escapeAttribute, escapeHtml } from "../../ui/format.js";
 export const NODE_LABELS = {
   process:["P","工序"],inspection:["Q","品質檢驗"],inventory:["I","庫存"],
   supplier:["S","供應來源"],customer:["C","客戶需求"]
@@ -29,25 +21,15 @@ export function flattenNodeFields(node,definitions) {
 
 export function renderNodeCard(node, selectedFields, state, domain = {}) {
   const [mark,typeLabel]=NODE_LABELS[node.type] || NODE_LABELS.process;
-  const definitions=customDefinitions(state.project);
+  const definitions=(state.project?.propertyDefinitions || []).filter((definition)=>definition.active !== false);
   const computed=domain.evaluateFields?.(
     flattenNodeFields(node,definitions),definitions,state.project.projectParameters
   ) || {values:{},errors:{}};
-  const metrics=[],add=(key,label,value)=>{if(selectedFields.has(key))metrics.push([label,value]);};
-  add("cycleTime","週期時間",`${formatNumber(node.vsm.cycleTime)} 分`);
-  add("changeoverTime","換線時間",`${formatNumber(node.vsm.changeoverTime)} 分`);
-  add("waitTime","等待時間",`${formatNumber(node.vsm.waitTime)} 分`);
-  add("wip","在製品",`${formatNumber(node.vsm.wip)} 件`);
-  add("yieldRate","良率",`${formatNumber(node.vsm.yieldRate)}%`);
-  add("effectiveCapacity","有效產能",`${formatNumber(node.vsm.effectiveCapacity)} 件`);
-  add("machine","機台",node.machine.name || "未設定");
-  add("labor","人力",`${formatNumber(node.labor.actual)} / ${formatNumber(node.labor.required)}`);
-  add("quality","品質管制",`${node.qualityControls?.length || 0} 項`);
-  add("materials","物料",`${node.materials.length} 項`);
-  for(const definition of definitions){
-    if(!selectedFields.has(`custom:${definition.key}`))continue;
+  const metrics=[];
+  for(const definition of cardPropertyDefinitions(state.project)){
+    if(selectedFields.size && !selectedFields.has(definition.id) && !selectedFields.has(definition.key) && !selectedFields.has(`custom:${definition.key}`))continue;
     if(domain.isFieldVisible && !domain.isFieldVisible(definition,computed.values,state.project.projectParameters))continue;
-    metrics.push([definition.label,computed.errors[definition.key] || displayValue(computed.values[definition.key])]);
+    metrics.push([definition.name || definition.key,computed.errors[definition.key] || displayPropertyValue(node,definition,computed.values)]);
   }
   if(!metrics.length)metrics.push(["狀態",node.status==="active"?"運行中":"暫停"]);
   return `<article class="node-card ${escapeAttribute(node.type)} ${state.selectedNodeIds.has(node.id)?"selected":""}"
@@ -62,7 +44,7 @@ export function renderNodeCard(node, selectedFields, state, domain = {}) {
 }
 
 export function nodeHeight(state) {
-  const count=state.project.displayPreferences.fields || [];
+  const count=cardPropertyDefinitions(state.project);
   return 62+Math.max(1,Math.ceil(Math.min(count.length,8)/2))*48+42;
 }
 export function edgePath(start,end,rework=false) {
@@ -145,4 +127,23 @@ export function renderCanvas(state,elements,geometry,domain={}) {
   elements["edge-paths"].innerHTML=currentEdges(state).map((edge)=>renderEdge(edge,state,elements,geometry)).join("");
   elements["edge-arrowheads"].innerHTML=currentEdges(state).map((edge)=>renderEdgeArrow(edge,state,elements,geometry)).join("");
   applyViewport(state,elements);drawMinimap(state,elements);
+}
+
+export function cardPropertyDefinitions(project) {
+  return [...(project?.propertyDefinitions || [])]
+    .filter((definition)=>definition.active !== false && definition.display?.card === true)
+    .sort((a,b)=>(a.order || 0)-(b.order || 0))
+    .slice(0,8);
+}
+
+function displayPropertyValue(node,definition,computedValues) {
+  if(definition.type === "formula") return displayValue(computedValues[definition.key]);
+  const value = definition.system ? getPath(node,definition.path) : node.propertyValues?.[definition.id];
+  if(definition.type === "attachment") return Array.isArray(value) ? `${value.length} 個附件` : "—";
+  const unit = definition.config?.unit ? ` ${definition.config.unit}` : "";
+  return `${displayValue(value)}${unit}`;
+}
+
+function getPath(object,path) {
+  return String(path || "").split(".").reduce((value,key)=>value?.[key],object);
 }

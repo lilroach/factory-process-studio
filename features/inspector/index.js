@@ -2,7 +2,7 @@ import { selectedEdge, selectedNode } from "../../editor/selectors.js";
 import { edgeInspectorTemplate, nodeInspectorTemplate } from "./templates.js";
 
 export function createInspectorFeature({
-  store, elements = {}, model = {}, domain = {}, toast = () => {},
+  store, elements = {}, model = {}, domain = {}, repository = {}, toast = () => {},
   schedule = setTimeout, cancel = clearTimeout, window: host = globalThis,
   document: documentRef = globalThis.document
 } = {}) {
@@ -44,13 +44,18 @@ export function createInspectorFeature({
     cancel(timer);
     timer = schedule(() => store.transact("編輯連線", (draft) => model.updateEdge(draft,edgeId,changes)),180);
   }
-  function handleInspectorInput(event) {
+  async function handleInspectorInput(event) {
     const input = event.target, state = store.getState();
     const node = selectedNodeStrict(state), edge = selectedEdgeStrict(state);
     if (!node && !edge) return;
     if (input.dataset.propertyId && node) {
       const definition = state.project.propertyDefinitions.find((item) => item.id === input.dataset.propertyId && !item.system);
       if (!definition) return;
+      if (definition.type === "attachment" && input.type === "file") {
+        await addAttachments(node, definition, input.files || []);
+        input.value = "";
+        return;
+      }
       let normalized;
       try { normalized = domain.normalizePropertyValue(definition,parseInput(input,definition)); }
       catch (error) { toast(`欄位值無效：${error.message}`,"error"); return; }
@@ -110,10 +115,68 @@ export function createInspectorFeature({
     ]);
     if (action === "remove-quality-control" && node) updateNodeList("移除品質管制",node,"qualityControls",
       (node.qualityControls||[]).filter((_,index)=>index!==Number(button.dataset.index)));
+    if (button.dataset.attachmentAction && node) {
+      handleAttachmentAction(button,node);
+      return;
+    }
     if (action === "add-custom-field") addCustomField(state);
   }
   function updateNodeList(label,node,key,value) {
     store.transact(label,(draft)=>model.updateNode(draft,node.id,{[key]:value}));
+  }
+  async function addAttachments(node, definition, files) {
+    const current = Array.isArray(node.propertyValues?.[definition.id]) ? node.propertyValues[definition.id] : [];
+    const nextIds = [...current];
+    try {
+      for (const file of files) {
+        const id = crypto.randomUUID();
+        await repository.saveAttachment({
+          id,
+          projectId: store.getState().project.project.id,
+          name: file.name || "attachment",
+          type: file.type || "application/octet-stream",
+          size: file.size,
+          blob: file,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+        nextIds.push(id);
+      }
+      store.transact("新增附件",(draft)=>model.updateNode(draft,node.id,{
+        propertyValues:{...node.propertyValues,[definition.id]:nextIds}
+      }));
+    } catch (error) {
+      toast(`附件儲存失敗：${error.message}`,"error");
+    }
+  }
+  async function handleAttachmentAction(button,node) {
+    const action = button.dataset.attachmentAction;
+    const attachmentId = button.dataset.attachmentId;
+    const propertyId = button.dataset.propertyId;
+    if (!attachmentId || !propertyId) return;
+    try {
+      if (action === "remove") {
+        const values = Array.isArray(node.propertyValues?.[propertyId]) ? node.propertyValues[propertyId] : [];
+        store.transact("移除附件",(draft)=>model.updateNode(draft,node.id,{
+          propertyValues:{...node.propertyValues,[propertyId]:values.filter((id)=>id!==attachmentId)}
+        }));
+        await repository.deleteUnreferencedAttachments?.(store.getState().project);
+        return;
+      }
+      const attachment = await repository.getAttachment?.(attachmentId);
+      if (!attachment?.blob) throw new Error("找不到附件內容");
+      const url = URL.createObjectURL(attachment.blob);
+      if (action === "open") host.open?.(url,"_blank","noopener");
+      if (action === "download") {
+        const link = documentRef.createElement("a");
+        link.href = url;
+        link.download = attachment.name || "attachment";
+        link.click();
+      }
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    } catch (error) {
+      toast(`附件操作失敗：${error.message}`,"error");
+    }
   }
   function addCustomField(state) {
     const label = host.prompt?.("欄位名稱","自訂指標"); if (!label?.trim()) return;

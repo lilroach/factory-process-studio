@@ -122,10 +122,24 @@ export function renderPropertyControl(definition, value, project) {
   if (definition.type === "person") return `<select ${data}><option value=""></option>${renderPropertyOptions(project.people,new Set(value?[value]:[]))}</select>`;
   if (definition.type === "date") return `<input ${data} type="date" value="${escapeAttribute(value ?? "")}">`;
   if (definition.type === "url") return `<input ${data} type="url" value="${escapeAttribute(value ?? "")}">`;
-  if (definition.type === "attachment") return `<input value="附件功能待啟用" readonly aria-label="附件功能待啟用">`;
+  if (definition.type === "attachment") return renderAttachmentProperty(definition, value);
   if (definition.type === "formula" || definition.type === "createdTime" || definition.type === "modifiedTime") return `<input value="${escapeAttribute(value ?? "")}" readonly>`;
   if (definition.type === "text") return `<textarea ${data}>${escapeHtml(value ?? "")}</textarea>`;
   return `<input ${data} value="${escapeAttribute(value ?? "")}">`;
+}
+
+function renderAttachmentProperty(definition, value) {
+  const ids = Array.isArray(value) ? value : [];
+  return `<div class="attachment-control" data-property-id="${escapeAttribute(definition.id)}">
+    <input data-property-id="${escapeAttribute(definition.id)}" type="file" multiple>
+    <div class="attachment-list">${ids.map((id)=>`
+      <span class="attachment-chip" data-attachment-id="${escapeAttribute(id)}">
+        ${escapeHtml(id)}
+        <button type="button" data-attachment-action="open" data-property-id="${escapeAttribute(definition.id)}" data-attachment-id="${escapeAttribute(id)}">開啟</button>
+        <button type="button" data-attachment-action="download" data-property-id="${escapeAttribute(definition.id)}" data-attachment-id="${escapeAttribute(id)}">下載</button>
+        <button type="button" data-attachment-action="remove" data-property-id="${escapeAttribute(definition.id)}" data-attachment-id="${escapeAttribute(id)}">移除</button>
+      </span>`).join("")}</div>
+  </div>`;
 }
 
 function renderPropertyOptions(options, selected) {

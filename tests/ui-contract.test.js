@@ -90,7 +90,8 @@ test("custom property editor renders typed controls and normalizes typed values"
   assert.match(templates, /definition\.type\s*===\s*"multi-select"[\s\S]*?<select[^>]*multiple/);
   assert.match(templates, /definition\.type\s*===\s*"select"[\s\S]*?definition\.config\?\.options/);
   assert.match(templates, /definition\.type\s*===\s*"person"[\s\S]*?project\.people/);
-  assert.match(templates, /definition\.type\s*===\s*"attachment"[\s\S]*?附件功能待啟用/);
+  assert.match(templates, /definition\.type\s*===\s*"attachment"[\s\S]*?type="file"/);
+  assert.match(templates, /definition\.type\s*===\s*"attachment"[\s\S]*?data-property-id/);
   assert.match(app, /input\.type\s*===\s*"checkbox"[\s\S]*?input\.checked/);
   assert.match(app, /input\.multiple[\s\S]*?selectedOptions/);
   assert.match(app, /definition\?\.type\s*===\s*"number"[\s\S]*?input\.value\s*===\s*""\s*\?\s*null/);
@@ -99,6 +100,23 @@ test("custom property editor renders typed controls and normalizes typed values"
     app,
     /\[input\.dataset\.propertyDefinitionId\]\s*:\s*parseInput\(input\)/
   );
+});
+
+test("card and table renderers derive visible fields from property definitions", async () => {
+  const canvas = await readFile(
+    new URL("../features/canvas/render.js", import.meta.url),
+    "utf8"
+  );
+  const table = await readFile(
+    new URL("../features/table/index.js", import.meta.url),
+    "utf8"
+  );
+
+  assert.doesNotMatch(canvas, /FIELD_OPTIONS/);
+  assert.match(canvas, /cardPropertyDefinitions/);
+  assert.match(canvas, /definition\.display\?\.card/);
+  assert.match(table, /tablePropertyDefinitions/);
+  assert.match(table, /definition\.display\?\.table/);
 });
 
 test("invalid custom property input is rejected before state updates", async () => {

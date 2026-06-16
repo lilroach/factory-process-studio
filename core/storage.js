@@ -228,6 +228,18 @@ export function replaceProjectBundle(bundle) {
   return defaultRepository.replaceProjectBundle(bundle);
 }
 
+export function getAttachment(id) {
+  return defaultRepository.getAttachment(id);
+}
+
+export function saveAttachment(record) {
+  return defaultRepository.saveAttachment(record);
+}
+
+export function deleteUnreferencedAttachments(project) {
+  return defaultRepository.deleteUnreferencedAttachments(project);
+}
+
 function validateAttachmentRecord(record) {
   if (!record || typeof record !== "object") {
     throw new Error("Attachment record is required");
